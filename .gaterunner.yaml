@@ -1,3 +1,0 @@
-# Remote gate runner contract (m7kni/gate-runner): see that repo's README.
-# Defaults suffice; the gate command runs `just setup` first for goimports and govulncheck.
-{}
