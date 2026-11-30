@@ -8,4 +8,4 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@a99a10b2c76afbf63d27c6b8484f2b91ab0025b1 # v1.39.0
