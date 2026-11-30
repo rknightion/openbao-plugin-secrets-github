@@ -21,7 +21,7 @@ jobs:
     permissions:
       contents: read
       packages: write # delete package versions
-    uses: rknightion/.github/.github/workflows/ghcr-cleanup.yml@c2c3d98e29e9f340620d8ef396a8e6dcb45bda68 # v1.37.0
+    uses: rknightion/.github/.github/workflows/ghcr-cleanup.yml@da4970f9cf9243b9822be360117e4e6a543ec77f # v1.38.0
     with:
       packages: "openbao-plugin-secrets-github"
       # Scheduled runs prune for real; a manual dispatch defaults to dry-run.
