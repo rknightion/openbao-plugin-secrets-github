@@ -64,7 +64,7 @@ jobs:
       # depends on this step having succeeded.
       - name: Mint a scoped installation token through the broker
         id: tok
-        uses: rknightion/.github/.github/actions/broker-token@a99a10b2c76afbf63d27c6b8484f2b91ab0025b1 # v1.39.0
+        uses: rknightion/.github/.github/actions/broker-token@60a3b9039c652a7c6c124562a8f1b9fef048033c # v1.40.0
         with:
           permission-set: release-please-openbao-plugin-secrets-github
           tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
