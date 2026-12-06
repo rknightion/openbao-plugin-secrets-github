@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -260,6 +261,7 @@ func TestBackend_Client(t *testing.T) {
 					return
 				default:
 					b.Invalidate(ctx, pathPatternConfig)
+					runtime.Gosched()
 				}
 			}
 		}()
@@ -444,6 +446,101 @@ func TestBackend_Client(t *testing.T) {
 		assert.Equal(t, nilClosers.Load(), int64(0))
 	})
 
+	t.Run("NoStaleClientAfterInvalidate", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+
+		for range 50 {
+			b, storage := testBackend(t)
+
+			entry1, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: testBaseURLValid,
+			})
+			assert.NilError(t, err)
+			assert.NilError(t, storage.Put(ctx, entry1))
+
+			entry2, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+				AppID:   testAppID2,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: testBaseURLValid,
+			})
+			assert.NilError(t, err)
+
+			var (
+				triggered   atomic.Bool
+				invalidated atomic.Bool
+				invDone     = make(chan struct{})
+			)
+
+			wrapped := &hookStorage{
+				Storage: storage,
+				onGet: func(ctx context.Context, key string) {
+					if key != pathPatternConfig || !triggered.CompareAndSwap(false, true) {
+						return
+					}
+
+					// Rotate config in storage while createClient still holds the
+					// write lock, then race Invalidate right behind it.
+					if putErr := storage.Put(ctx, entry2); putErr != nil {
+						t.Error(putErr)
+						close(invDone)
+
+						return
+					}
+
+					go func() {
+						defer close(invDone)
+
+						b.Invalidate(ctx, pathPatternConfig)
+						invalidated.Store(true)
+					}()
+				},
+			}
+
+			client, closer, err := b.Client(ctx, wrapped)
+			assert.NilError(t, err)
+			assert.Assert(t, client != nil)
+			assert.Assert(t, closer != nil)
+
+			inv := invalidated.Load()
+			appID := client.AppID
+
+			closer()
+			<-invDone
+
+			// While the caller held the read lock, if Invalidate had already
+			// completed, Client must not have returned the invalidated client.
+			if inv {
+				assert.Equal(t, appID, testAppID2)
+			}
+		}
+	})
+
+	t.Run("CancelledContext", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		b, storage := testBackend(t)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+		assert.NilError(t, storage.Put(context.Background(), entry))
+
+		client, closer, err := b.Client(ctx, storage)
+		assert.Equal(t, err, context.Canceled)
+		assert.Assert(t, is.Nil(client))
+		assert.Assert(t, closer == nil)
+	})
+
 	t.Run("FailedStorage", func(t *testing.T) {
 		t.Parallel()
 
@@ -473,4 +570,18 @@ func TestBackend_Client(t *testing.T) {
 		assert.ErrorContains(t, err, errClientCreate.Error())
 		assert.Assert(t, is.Nil(client))
 	})
+}
+
+type hookStorage struct {
+	logical.Storage
+	onGet func(ctx context.Context, key string)
+}
+
+func (h *hookStorage) Get(ctx context.Context, key string) (*logical.StorageEntry, error) {
+	entry, err := h.Storage.Get(ctx, key)
+	if err == nil && h.onGet != nil {
+		h.onGet(ctx, key)
+	}
+
+	return entry, err
 }

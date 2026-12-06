@@ -125,27 +125,28 @@ func (b *backend) Config(ctx context.Context, s logical.Storage) (*Config, error
 // to configuration updates are safely handled. Users are expected to use the
 // returned closer when finished.
 func (b *backend) Client(ctx context.Context, s logical.Storage) (*Client, func(), error) {
-	b.clientLock.RLock()
+	for {
+		b.clientLock.RLock()
 
-	if b.client != nil {
-		return b.client, func() { b.clientLock.RUnlock() }, nil
+		if b.client != nil {
+			return b.client, func() { b.clientLock.RUnlock() }, nil
+		}
+
+		b.clientLock.RUnlock()
+
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+
+		if err := b.createClient(ctx, s); err != nil {
+			return nil, nil, err
+		}
 	}
-
-	b.clientLock.RUnlock()
-
-	client, err := b.createClient(ctx, s)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	b.clientLock.RLock()
-
-	return client, func() { b.clientLock.RUnlock() }, nil
 }
 
-// createClient returns the current client, or creates one from the stored
-// configuration if there is none.
-func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client, error) {
+// createClient creates and caches a client from the stored configuration if
+// there is none.
+func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
 	// Acquire a globally exclusive lock to close any connections and create a
 	// new client.
 	//
@@ -155,17 +156,17 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client,
 	defer b.clientLock.Unlock()
 
 	if b.client != nil {
-		return b.client, nil
+		return nil
 	}
 
 	config, err := b.Config(ctx, s)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	client, err := NewClient(config)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errClientCreate, err)
+		return fmt.Errorf("%s: %w", errClientCreate, err)
 	}
 
 	b.client = client
@@ -175,5 +176,5 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client,
 		"app_id", strconv.Itoa(config.AppID),
 	)
 
-	return client, nil
+	return nil
 }
