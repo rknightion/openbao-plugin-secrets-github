@@ -52,6 +52,9 @@ func (b *backend) pathConfig() *framework.Path {
 				Type:        framework.TypeString,
 				Description: descPrvKey,
 				Required:    true,
+				DisplayAttrs: &framework.DisplayAttributes{
+					Sensitive: true,
+				},
 			},
 			keyExcludeRepositoryMetadata: {
 				Type:        framework.TypeBool,

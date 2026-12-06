@@ -47,6 +47,7 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 		BackendType: logical.TypeLogical,
 		PathsSpecial: &logical.Paths{
 			Unauthenticated: []string{pathPatternInfo, pathPatternMetrics},
+			SealWrapStorage: []string{pathPatternConfig},
 		},
 		Paths: []*framework.Path{
 			b.pathInfo(),
