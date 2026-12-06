@@ -121,6 +121,109 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 		assert.NilError(t, err)
 	})
 
+	t.Run("OverwriteClearsOmittedConstraints", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name              string
+			overwrite         map[string]any
+			expInstallationID int
+			expOrgName        string
+			expRepos          []string
+			expRepoIDs        []int
+			expPerms          map[string]string
+		}{
+			{
+				name: "OmitAllConstraints",
+				overwrite: map[string]any{
+					keyInstallationID: testInsID2,
+				},
+				expInstallationID: testInsID2,
+			},
+			{
+				name: "KeepOnlyPermissions",
+				overwrite: map[string]any{
+					keyOrgName: testOrgName2,
+					keyPerms:   map[string]string{"issues": "write"},
+				},
+				expOrgName: testOrgName2,
+				expPerms:   map[string]string{"issues": "write"},
+			},
+			{
+				name: "KeepOnlyRepositories",
+				overwrite: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepos:          []string{testRepo2},
+				},
+				expInstallationID: testInsID1,
+				expRepos:          []string{testRepo2},
+			},
+			{
+				name: "KeepOnlyRepositoryIDs",
+				overwrite: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepoIDs:        []int{testRepoID2},
+				},
+				expInstallationID: testInsID1,
+				expRepoIDs:        []int{testRepoID2},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				b, storage := testBackend(t)
+
+				_, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: logical.CreateOperation,
+					Path:      "permissionset/foo",
+					Data: map[string]any{
+						keyInstallationID: testInsID1,
+						keyOrgName:        testOrgName1,
+						keyRepos:          []string{testRepo1, testRepo2},
+						keyRepoIDs:        []int{testRepoID1, testRepoID2},
+						keyPerms:          testPerms,
+					},
+				})
+				assert.NilError(t, err)
+
+				resp, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: op,
+					Path:      "permissionset/foo",
+					Data:      tc.overwrite,
+				})
+				assert.NilError(t, err)
+				assert.Assert(t, is.Nil(resp))
+
+				readResp, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: logical.ReadOperation,
+					Path:      "permissionset/foo",
+					Data:      map[string]any{},
+				})
+				assert.NilError(t, err)
+				assert.Assert(t, readResp != nil)
+				assert.Equal(t, readResp.Data[keyInstallationID].(int), tc.expInstallationID)
+				assert.Equal(t, readResp.Data[keyOrgName].(string), tc.expOrgName)
+				assert.DeepEqual(t, readResp.Data[keyRepos].([]string), tc.expRepos)
+				assert.DeepEqual(t, readResp.Data[keyRepoIDs].([]int), tc.expRepoIDs)
+				assert.DeepEqual(t, readResp.Data[keyPerms].(map[string]string), tc.expPerms)
+
+				ps, err := getPermissionSet(context.Background(), "foo", storage)
+				assert.NilError(t, err)
+				assert.Assert(t, ps != nil)
+				assert.Equal(t, ps.TokenRequest.InstallationID, tc.expInstallationID)
+				assert.Equal(t, ps.TokenRequest.OrgName, tc.expOrgName)
+				assert.DeepEqual(t, ps.TokenRequest.Repositories, tc.expRepos)
+				assert.DeepEqual(t, ps.TokenRequest.RepositoryIDs, tc.expRepoIDs)
+				assert.DeepEqual(t, ps.TokenRequest.Permissions, tc.expPerms)
+			})
+		}
+	})
+
 	t.Run("EmptyConstraints", func(t *testing.T) {
 		t.Parallel()
 
@@ -279,7 +382,7 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 
 		b, storage := testBackend(t, failVerbRead)
 
-		_, err := b.HandleRequest(context.Background(), &logical.Request{
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: op,
 			Path:      "permissionset/foo",
@@ -290,10 +393,12 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 				keyPerms:          testPerms,
 			},
 		})
+		assert.Assert(t, is.Nil(resp))
 		assert.Assert(t, err != nil)
+
 		b, storage = testBackend(t, failVerbPut)
 
-		_, err = b.HandleRequest(context.Background(), &logical.Request{
+		resp, err = b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: op,
 			Path:      "permissionset/foo",
@@ -304,7 +409,8 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 				keyPerms:          testPerms,
 			},
 		})
-		assert.NilError(t, err)
+		assert.Assert(t, is.Nil(resp))
+		assert.Assert(t, err != nil)
 	})
 }
 
@@ -740,6 +846,7 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 			secondErr = <-secondErrCh
 		}
 		assert.NilError(t, secondErr)
+		assert.Assert(t, !secondFinishedEarly)
 
 		resp, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -748,7 +855,7 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 		})
 		assert.NilError(t, err)
 		assert.Assert(t, resp != nil)
-		assert.DeepEqual(t, resp.Data[keyRepos].([]string), []string{testRepo2})
+		assert.DeepEqual(t, resp.Data[keyRepos].([]string), []string(nil))
 		assert.DeepEqual(t, resp.Data[keyPerms].(map[string]string), map[string]string{"issues": "write"})
 	})
 
