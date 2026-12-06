@@ -11,7 +11,22 @@ import (
 )
 
 func TestBackend_PathInfoRead(t *testing.T) {
-	t.Parallel()
+	origVersion := version.Version
+	origRevision := version.Revision
+	origBranch := version.Branch
+	origBuildUser := version.BuildUser
+	origBuildDate := version.BuildDate
+	origProjectName := projectName
+	origProjectDocs := projectDocs
+	t.Cleanup(func() {
+		version.Version = origVersion
+		version.Revision = origRevision
+		version.Branch = origBranch
+		version.BuildUser = origBuildUser
+		version.BuildDate = origBuildDate
+		projectName = origProjectName
+		projectDocs = origProjectDocs
+	})
 
 	testInfo := map[string]string{
 		"project_name":   "testProjectName",
