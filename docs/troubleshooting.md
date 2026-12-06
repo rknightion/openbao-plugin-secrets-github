@@ -40,7 +40,7 @@ lookup against the App's installations found no case-insensitive match for that 
 either the name is wrong, or the App genuinely isn't installed on that organization/account.
 
 **Fix.** Confirm the organization name, and confirm the App is actually installed there — check
-`GET /github/installations` (see [Reference: API](reference/api.md)) for the authoritative mapping
+`GET /github/installations` (see [Reference: API](reference/api.md#get-githubinstallations)) for the authoritative mapping
 of organization names this App knows about to their installation IDs. Prefer `installation_id`
 over `org_name` where you can, both because it's faster (no extra API round trip) and because it
 sidesteps name-matching entirely.

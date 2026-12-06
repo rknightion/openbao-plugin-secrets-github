@@ -78,5 +78,11 @@ authorization.
 
 `github/config` rejects a malformed private key or an unparseable `base_url` at write time
 (before persisting anything), and every write-capable path on this engine rejects unrecognized
-field names outright. This doesn't defend against a malicious caller so much as it prevents a
-config typo from silently degrading into a broken or partially-applied configuration.
+field names outright to prevent a config typo from silently degrading into a broken or
+partially-applied configuration.
+
+In addition, changing `base_url` when a private key (`prv_key`) is already configured requires
+supplying `prv_key` in the same request; otherwise the write returns HTTP 400 and leaves the
+stored configuration unchanged. This prevents a caller who has write access to `github/config`
+but does not possess the stored private key from redirecting `base_url` to an attacker-controlled
+host to capture JWTs signed by that key.
