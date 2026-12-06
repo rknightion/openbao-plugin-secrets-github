@@ -2,7 +2,11 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"sync"
@@ -309,6 +313,93 @@ func TestBackend_Client(t *testing.T) {
 		assert.Equal(t, nilClosers.Load(), int64(0))
 	})
 
+	t.Run("ConcurrentCleanAndInvalidate", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+
+		b, storage := testBackend(t)
+		assert.Assert(t, b.Backend.Clean != nil)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, entry != nil)
+		assert.NilError(t, storage.Put(ctx, entry))
+
+		var (
+			clients    sync.WaitGroup
+			nils       atomic.Int64
+			nilClosers atomic.Int64
+			stop       = make(chan struct{})
+			stopped    = make(chan struct{})
+		)
+
+		go func() {
+			defer close(stopped)
+
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					if i%2 == 0 {
+						b.Cleanup(ctx)
+					} else {
+						b.Invalidate(ctx, pathPatternConfig)
+					}
+
+					runtime.Gosched()
+				}
+			}
+		}()
+
+		for range 8 {
+			clients.Add(1)
+
+			go func() {
+				defer clients.Done()
+
+				for range 500 {
+					client, closer, clientErr := b.Client(ctx, storage)
+					if clientErr != nil {
+						t.Error(clientErr)
+
+						return
+					}
+
+					if client == nil {
+						nils.Add(1)
+					} else if client.AppID != testAppID1 {
+						t.Errorf("unexpected app_id: got %d, want %d", client.AppID, testAppID1)
+
+						if closer != nil {
+							closer()
+						}
+
+						return
+					}
+
+					if closer == nil {
+						nilClosers.Add(1)
+					} else {
+						closer()
+					}
+				}
+			}()
+		}
+
+		clients.Wait()
+		close(stop)
+		<-stopped
+
+		assert.Equal(t, nils.Load(), int64(0))
+		assert.Equal(t, nilClosers.Load(), int64(0))
+	})
+
 	t.Run("ConcurrentConfigUpdate", func(t *testing.T) {
 		t.Parallel()
 
@@ -421,6 +512,93 @@ func TestBackend_Client(t *testing.T) {
 						nils.Add(1)
 					} else if client.AppID != testAppID1 && client.AppID != testAppID2 {
 						t.Errorf("unexpected app_id: got %d, want %d or %d", client.AppID, testAppID1, testAppID2)
+
+						if closer != nil {
+							closer()
+						}
+
+						return
+					}
+
+					if closer == nil {
+						nilClosers.Add(1)
+					} else {
+						closer()
+					}
+				}
+			}()
+		}
+
+		clients.Wait()
+		close(stop)
+		<-stopped
+
+		assert.Equal(t, nils.Load(), int64(0))
+		assert.Equal(t, nilClosers.Load(), int64(0))
+	})
+
+	t.Run("ConcurrentCleanAndInvalidate", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+
+		b, storage := testBackend(t)
+		assert.Assert(t, b.Backend.Clean != nil)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, entry != nil)
+		assert.NilError(t, storage.Put(ctx, entry))
+
+		var (
+			clients    sync.WaitGroup
+			nils       atomic.Int64
+			nilClosers atomic.Int64
+			stop       = make(chan struct{})
+			stopped    = make(chan struct{})
+		)
+
+		go func() {
+			defer close(stopped)
+
+			for i := 0; ; i++ {
+				select {
+				case <-stop:
+					return
+				default:
+					if i%2 == 0 {
+						b.Cleanup(ctx)
+					} else {
+						b.Invalidate(ctx, pathPatternConfig)
+					}
+
+					runtime.Gosched()
+				}
+			}
+		}()
+
+		for range 8 {
+			clients.Add(1)
+
+			go func() {
+				defer clients.Done()
+
+				for range 500 {
+					client, closer, clientErr := b.Client(ctx, storage)
+					if clientErr != nil {
+						t.Error(clientErr)
+
+						return
+					}
+
+					if client == nil {
+						nils.Add(1)
+					} else if client.AppID != testAppID1 {
+						t.Errorf("unexpected app_id: got %d, want %d", client.AppID, testAppID1)
 
 						if closer != nil {
 							closer()
@@ -584,4 +762,275 @@ func (h *hookStorage) Get(ctx context.Context, key string) (*logical.StorageEntr
 	}
 
 	return entry, err
+}
+
+type closeIdlerRoundTripper struct {
+	closed atomic.Int64
+}
+
+func (r *closeIdlerRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, context.Canceled
+}
+
+func (r *closeIdlerRoundTripper) CloseIdleConnections() {
+	r.closed.Add(1)
+}
+
+type connTrackingServer struct {
+	*httptest.Server
+
+	mu     sync.Mutex
+	idle   map[net.Conn]struct{}
+	closed map[net.Conn]struct{}
+	notify chan struct{}
+}
+
+func newConnTrackingServer(t *testing.T) *connTrackingServer {
+	t.Helper()
+
+	s := &connTrackingServer{
+		idle:   make(map[net.Conn]struct{}),
+		closed: make(map[net.Conn]struct{}),
+		notify: make(chan struct{}, 1),
+	}
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/"+testPath:
+			w.Header().Set("Content-Type", "application/json")
+
+			body, err := json.Marshal(map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+			})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+
+				return
+			}
+
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	ts.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		s.mu.Lock()
+
+		switch state {
+		case http.StateIdle:
+			s.idle[c] = struct{}{}
+		case http.StateClosed:
+			s.closed[c] = struct{}{}
+		}
+
+		s.mu.Unlock()
+
+		select {
+		case s.notify <- struct{}{}:
+		default:
+		}
+	}
+	ts.Start()
+
+	s.Server = ts
+	t.Cleanup(ts.Close)
+
+	return s
+}
+
+func (s *connTrackingServer) waitForIdle(t *testing.T, want int) {
+	t.Helper()
+
+	s.waitForCount(t, "idle", want, func() int {
+		return len(s.idle)
+	})
+}
+
+func (s *connTrackingServer) waitForClosed(t *testing.T, want int) {
+	t.Helper()
+
+	s.waitForCount(t, "closed", want, func() int {
+		return len(s.closed)
+	})
+}
+
+func (s *connTrackingServer) waitForCount(t *testing.T, label string, want int, countFn func() int) {
+	t.Helper()
+
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+
+	for {
+		s.mu.Lock()
+		got := countFn()
+		s.mu.Unlock()
+
+		if got >= want {
+			return
+		}
+
+		select {
+		case <-s.notify:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for %d %s connections (got %d)", want, label, got)
+		}
+	}
+}
+
+func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CleanRegisteredAndIdempotentOnNilClient", func(t *testing.T) {
+		t.Parallel()
+
+		b, _ := testBackend(t)
+		assert.Assert(t, b.Backend.Clean != nil)
+
+		b.Cleanup(context.Background())
+
+		b.clientLock.RLock()
+		client := b.client
+		b.clientLock.RUnlock()
+
+		assert.Assert(t, is.Nil(client))
+	})
+
+	cases := []struct {
+		name string
+		act  func(ctx context.Context, b *backend)
+	}{
+		{
+			name: "Clean",
+			act: func(ctx context.Context, b *backend) {
+				b.Cleanup(ctx)
+			},
+		},
+		{
+			name: "Invalidate",
+			act: func(ctx context.Context, b *backend) {
+				b.Invalidate(ctx, pathPatternConfig)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"ClosesRealIdleConnections", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			ts := newConnTrackingServer(t)
+			b, storage := testBackend(t)
+
+			assert.Assert(t, b.Backend.Clean != nil)
+
+			entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: ts.URL,
+			})
+			assert.NilError(t, err)
+			assert.NilError(t, storage.Put(ctx, entry))
+
+			client, closer, err := b.Client(ctx, storage)
+			assert.NilError(t, err)
+
+			_, err = client.Token(ctx, &tokenRequest{InstallationID: testInsID1})
+			assert.NilError(t, err)
+
+			_, err = client.RevokeToken(ctx, testToken)
+			assert.NilError(t, err)
+
+			closer()
+
+			ts.waitForIdle(t, 2)
+
+			ts.mu.Lock()
+			closedBefore := len(ts.closed)
+			ts.mu.Unlock()
+			assert.Equal(t, closedBefore, 0)
+
+			tc.act(ctx, b)
+
+			b.clientLock.RLock()
+			replaced := b.client
+			b.clientLock.RUnlock()
+			assert.Assert(t, is.Nil(replaced))
+
+			ts.waitForClosed(t, 2)
+		})
+
+		t.Run(tc.name+"ClosesCustomRoundTrippers", func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			b, storage := testBackend(t)
+
+			assert.Assert(t, b.Backend.Clean != nil)
+
+			entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: testBaseURLValid,
+			})
+			assert.NilError(t, err)
+			assert.NilError(t, storage.Put(ctx, entry))
+
+			client, closer, err := b.Client(ctx, storage)
+			assert.NilError(t, err)
+
+			installRT := &closeIdlerRoundTripper{}
+			revokeRT := &closeIdlerRoundTripper{}
+			client.installationsClient.Transport = installRT
+			client.revocationClient.Transport = revokeRT
+			closer()
+
+			tc.act(ctx, b)
+
+			assert.Equal(t, installRT.closed.Load(), int64(1))
+			assert.Equal(t, revokeRT.closed.Load(), int64(1))
+
+			b.clientLock.RLock()
+			replaced := b.client
+			b.clientLock.RUnlock()
+			assert.Assert(t, is.Nil(replaced))
+		})
+	}
+
+	t.Run("InvalidateNonConfigKeyKeepsClientAndConnections", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		b, storage := testBackend(t)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+		assert.NilError(t, storage.Put(ctx, entry))
+
+		client, closer, err := b.Client(ctx, storage)
+		assert.NilError(t, err)
+
+		installRT := &closeIdlerRoundTripper{}
+		revokeRT := &closeIdlerRoundTripper{}
+		client.installationsClient.Transport = installRT
+		client.revocationClient.Transport = revokeRT
+		closer()
+
+		b.Invalidate(ctx, "other")
+
+		assert.Equal(t, installRT.closed.Load(), int64(0))
+		assert.Equal(t, revokeRT.closed.Load(), int64(0))
+
+		b.clientLock.RLock()
+		retained := b.client
+		b.clientLock.RUnlock()
+		assert.Equal(t, retained, client)
+	})
 }

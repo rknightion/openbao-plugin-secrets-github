@@ -49,6 +49,10 @@ type Client struct {
 	// installation token requests.
 	installationsClient *http.Client
 
+	// installationsTransport is the underlying HTTP transport wrapped by
+	// ghinstallation.AppsTransport, which does not expose CloseIdleConnections.
+	installationsTransport *http.Transport
+
 	// InstallationsURL is the installations operations URL for this client.
 	installationsURL *url.URL
 
@@ -81,8 +85,10 @@ func NewClient(config *Config) (*Client, error) {
 	}
 
 	// Create an GitHub App installation authenticated clone of transport.
+	installationsTransport := transport.Clone()
+
 	authenticatedTransport, err := ghinstallation.NewAppsTransport(
-		transport.Clone(),
+		installationsTransport,
 		int64(config.AppID),
 		[]byte(config.PrvKey),
 	)
@@ -118,11 +124,52 @@ func NewClient(config *Config) (*Client, error) {
 			Timeout:   reqTimeout,
 			Transport: authenticatedTransport,
 		},
+		installationsTransport: installationsTransport,
 		accessTokenURLTemplate: fmt.Sprintf(
 			"%s/%%v/access_tokens",
 			strings.TrimSuffix(installationsURL.String(), "/"),
 		),
 	}, nil
+}
+
+// CloseIdleConnections closes any idle connections held by the client's
+// underlying HTTP transports.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+
+	if c.revocationClient != nil {
+		c.revocationClient.CloseIdleConnections()
+	}
+
+	if c.installationsClient != nil {
+		c.installationsClient.CloseIdleConnections()
+		closeAppsTransportClient(c.installationsClient.Transport)
+	}
+
+	if c.installationsTransport != nil {
+		c.installationsTransport.CloseIdleConnections()
+	}
+}
+
+func closeAppsTransportClient(tr http.RoundTripper) {
+	appTr, ok := tr.(*ghinstallation.AppsTransport)
+	if !ok || appTr == nil {
+		return
+	}
+
+	if inner, innerOK := appTr.Client.(*http.Client); innerOK {
+		if inner != nil {
+			inner.CloseIdleConnections()
+		}
+
+		return
+	}
+
+	if closer, closerOK := appTr.Client.(interface{ CloseIdleConnections() }); closerOK && closer != nil {
+		closer.CloseIdleConnections()
+	}
 }
 
 type tokenRequest struct {

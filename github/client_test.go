@@ -1331,3 +1331,72 @@ func TestClient_FetchInstallations_Pagination(t *testing.T) {
 		assert.Equal(t, tokRes.Data["installation_id"], testInsID2)
 	})
 }
+
+func TestClient_CloseIdleConnections(t *testing.T) {
+	t.Parallel()
+
+	t.Run("NilClient", func(t *testing.T) {
+		t.Parallel()
+
+		var client *Client
+		client.CloseIdleConnections()
+	})
+
+	t.Run("NilHTTPClients", func(t *testing.T) {
+		t.Parallel()
+
+		(&Client{}).CloseIdleConnections()
+	})
+
+	t.Run("ClosesCustomRoundTrippers", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		installRT := &closeIdlerRoundTripper{}
+		revokeRT := &closeIdlerRoundTripper{}
+		client.installationsClient.Transport = installRT
+		client.revocationClient.Transport = revokeRT
+
+		client.CloseIdleConnections()
+
+		assert.Equal(t, installRT.closed.Load(), int64(1))
+		assert.Equal(t, revokeRT.closed.Load(), int64(1))
+	})
+
+	t.Run("ClosesRealUnderlyingTransports", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		ts := newConnTrackingServer(t)
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: ts.URL,
+		})
+		assert.NilError(t, err)
+
+		_, err = client.Token(ctx, &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+
+		_, err = client.RevokeToken(ctx, testToken)
+		assert.NilError(t, err)
+
+		ts.waitForIdle(t, 2)
+
+		ts.mu.Lock()
+		closedBefore := len(ts.closed)
+		ts.mu.Unlock()
+		assert.Equal(t, closedBefore, 0)
+
+		client.CloseIdleConnections()
+
+		ts.waitForClosed(t, 2)
+	})
+}
