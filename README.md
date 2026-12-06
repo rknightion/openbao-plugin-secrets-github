@@ -19,24 +19,34 @@ about an hour and carries only the permissions that workflow declared.
 
 ## Install
 
-OpenBao 2.5+ can download the plugin itself. In `openbao.hcl`:
+On OpenBao 2.7+, pin the plugin by OCI manifest digest in `openbao.hcl` (replace
+`vX.Y.Z` and `<digest>` with a published release tag and image manifest digest):
 
 ```hcl
-plugin_directory = "/openbao/plugins"
+plugin_directory     = "/openbao/plugins"
+plugin_auto_download = true
 
 plugin "secret" "github" {
-  image       = "ghcr.io/rknightion/openbao-plugin-secrets-github"
-  version     = "v0.1.1"
-  binary_name = "openbao-plugin-secrets-github"
-  sha256sum   = "<binary sha256 from the release checksums file>"
+  image = "ghcr.io/rknightion/openbao-plugin-secrets-github:vX.Y.Z@sha256:<digest>"
 }
 ```
 
-The `sha256sum` is the checksum of the **binary**, not the image digest. Take
-it from the release's `checksums.txt`, matching your platform.
+OpenBao defaults `plugin_auto_download` to `false`. Set `plugin_auto_download = true`
+to download plugins on startup and `SIGHUP`, or leave it `false` and run
+`bao plugin init -config=openbao.hcl` manually before starting OpenBao.
+
+Because `Containerfile` sets `ENTRYPOINT ["/openbao-plugin-secrets-github"]` and the
+`image` carries both tag and manifest digest, `version`, `binary_name`, and
+`sha256sum` can all be omitted on OpenBao 2.7+. When pinned by OCI digest,
+`sha256sum` (the checksum of the extracted binary from the release's
+`checksums.txt`, not the image digest) is optional defence-in-depth; it is
+required only when using an unpinned tag.
 
 `plugin_directory` must be writable by the OpenBao process. If you run OpenBao
 with a read-only root filesystem, mount a writable volume there.
+
+See [docs/installation.md](docs/installation.md) for OpenBao 2.5 and 2.6
+configuration, standalone image extraction, and manual catalog registration.
 
 ## Build
 

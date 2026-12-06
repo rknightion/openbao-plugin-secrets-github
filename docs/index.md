@@ -66,8 +66,8 @@ personal access token or a long-lived fine-grained PAT whenever:
 
 - **[Getting started](getting-started.md)** — register the plugin, configure the App, mint a
   first token.
-- **[Installation](installation.md)** — building the binary, the container image, the Nix flake,
-  and plugin registration.
+- **[Installation](installation.md)** — building the binary, the container image, and plugin
+  registration.
 - **[Configuration](configuration.md)** — every config field, its default, and what it does.
 - **[Permission sets](permission-sets.md)** — fix a token's scope server-side so a caller can't
   widen it.
