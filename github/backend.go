@@ -125,46 +125,56 @@ func (b *backend) Config(ctx context.Context, s logical.Storage) (*Config, error
 // to configuration updates are safely handled. Users are expected to use the
 // returned closer when finished.
 func (b *backend) Client(ctx context.Context, s logical.Storage) (*Client, func(), error) {
-	b.clientLock.RLock()
+	for {
+		b.clientLock.RLock()
 
-	if b.client != nil {
-		return b.client, func() { b.clientLock.RUnlock() }, nil
+		if b.client != nil {
+			return b.client, func() { b.clientLock.RUnlock() }, nil
+		}
+
+		b.clientLock.RUnlock()
+
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+
+		if err := b.createClient(ctx, s); err != nil {
+			return nil, nil, err
+		}
 	}
+}
 
-	b.clientLock.RUnlock()
-
+// createClient creates and caches a client from the stored configuration if
+// there is none.
+func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
 	// Acquire a globally exclusive lock to close any connections and create a
 	// new client.
 	//
-	// NOTE: Since all invocations of this method acquire a read lock and defer
+	// NOTE: Since all invocations of Client acquire a read lock and defer
 	// release, this will block until all clients are no longer in use.
 	b.clientLock.Lock()
+	defer b.clientLock.Unlock()
 
-	// Clear the client once more in case of earlier concurrent creation.
-	b.client = nil
+	if b.client != nil {
+		return nil
+	}
 
 	config, err := b.Config(ctx, s)
 	if err != nil {
-		b.clientLock.Unlock()
-
-		return nil, nil, err
+		return err
 	}
 
 	client, err := NewClient(config)
 	if err != nil {
-		b.clientLock.Unlock()
-
-		return nil, nil, fmt.Errorf("%s: %w", errClientCreate, err)
+		return fmt.Errorf("%s: %w", errClientCreate, err)
 	}
 
 	b.client = client
 
-	b.clientLock.Unlock()
 	b.Logger().Debug("created GitHub App installation client",
 		"base_url", config.BaseURL,
 		"app_id", strconv.Itoa(config.AppID),
 	)
-	b.clientLock.RLock()
 
-	return b.client, func() { b.clientLock.RUnlock() }, nil
+	return nil
 }
