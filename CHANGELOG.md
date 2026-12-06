@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.7](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.1.6...v0.1.7) (2026-12-06)
+
+
+### Features
+
+* add SealWrapStorage on config and Sensitive DisplayAttrs on prv_key ([#265](https://github.com/rknightion/openbao-plugin-secrets-github/issues/265)) ([1df6827](https://github.com/rknightion/openbao-plugin-secrets-github/commit/1df68275bc28b6600c9b1e8e526724e7870623e5))
+* close idle HTTP connections on backend Clean and Invalidate ([#261](https://github.com/rknightion/openbao-plugin-secrets-github/issues/261)) ([8d5e927](https://github.com/rknightion/openbao-plugin-secrets-github/commit/8d5e927458de79412440f24cc8fdd5890b865ff7))
+* reject empty token constraints (port upstream e84e769) ([#263](https://github.com/rknightion/openbao-plugin-secrets-github/issues/263)) ([a930f55](https://github.com/rknightion/openbao-plugin-secrets-github/commit/a930f5530e4c59f482b95b4efb124276fa0a7338))
+* support OpenBao ListPage pagination (after/limit) on permissionsets ([#259](https://github.com/rknightion/openbao-plugin-secrets-github/issues/259)) ([ceb1d72](https://github.com/rknightion/openbao-plugin-secrets-github/commit/ceb1d72dcc157afc8dc9d9fceea73ae239be2845))
+
+
+### Bug Fixes
+
+* clear omitted constraints on permission-set overwrite and propagate storage Put errors ([#267](https://github.com/rknightion/openbao-plugin-secrets-github/issues/267)) ([b2df111](https://github.com/rknightion/openbao-plugin-secrets-github/commit/b2df11123698eb1e7984fd62fdb06723774853bd))
+* close nil-client race when config changes during client creation ([#241](https://github.com/rknightion/openbao-plugin-secrets-github/issues/241)) ([9277323](https://github.com/rknightion/openbao-plugin-secrets-github/commit/9277323dd6fd1c65d6054702b2ede1303e3aed69))
+* preserve GHES base_url prefix, guard metadata trimming, and close page bodies ([#256](https://github.com/rknightion/openbao-plugin-secrets-github/issues/256)) ([ba63de1](https://github.com/rknightion/openbao-plugin-secrets-github/commit/ba63de18c5949568e45f3b4bbc09fb0fa99bc038))
+* record revocation failures in metrics and logs ([#236](https://github.com/rknightion/openbao-plugin-secrets-github/issues/236)) ([ae31bb8](https://github.com/rknightion/openbao-plugin-secrets-github/commit/ae31bb8e47ffb3850f5ac2c581fa1f24cbf9badc))
+* register installationsDuration Prometheus metric ([#238](https://github.com/rknightion/openbao-plugin-secrets-github/issues/238)) ([3f730f9](https://github.com/rknightion/openbao-plugin-secrets-github/commit/3f730f9c0a0a0725a4bb00054485ad75fe0d6f5a))
+* require private key when changing base_url in config ([#244](https://github.com/rknightion/openbao-plugin-secrets-github/issues/244)) ([fbad748](https://github.com/rknightion/openbao-plugin-secrets-github/commit/fbad748fe5dac9b7f2a3e1fb1d20e7e8b2bd78ca))
+* validate fields, lock writes, and propagate storage errors on permission sets ([#246](https://github.com/rknightion/openbao-plugin-secrets-github/issues/246)) ([9df6fe4](https://github.com/rknightion/openbao-plugin-secrets-github/commit/9df6fe4a728fc7d4385a8b2d2530b1edccffacea))
+
 ## [0.1.6](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.1.5...v0.1.6) (2026-11-30)
 
 
