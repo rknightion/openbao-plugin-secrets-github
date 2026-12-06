@@ -3,11 +3,57 @@ package github
 import (
 	"context"
 	"errors"
+	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"gotest.tools/assert"
+
+	is "gotest.tools/assert/cmp"
 )
+
+type blockingGetStorage struct {
+	logical.Storage
+	onGet func(key string)
+}
+
+func (s *blockingGetStorage) Get(ctx context.Context, path string) (*logical.StorageEntry, error) {
+	entry, err := s.Storage.Get(ctx, path)
+	if s.onGet != nil {
+		s.onGet(path)
+	}
+
+	return entry, err
+}
+
+func testPermissionSetFieldValidation(t *testing.T, op logical.Operation) {
+	t.Helper()
+
+	b, storage := testBackend(t)
+
+	resp, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: op,
+		Path:      "permissionset/foo",
+		Data: map[string]any{
+			keyInstallationID: testInsID1,
+			"nonexistent":     true,
+		},
+	})
+	assert.Assert(t, is.Nil(resp))
+	assert.ErrorContains(t, err, errUnknownField.Error())
+
+	var codedErr logical.HTTPCodedError
+	assert.Assert(t, errors.As(err, &codedErr))
+	assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+
+	ps, err := getPermissionSet(context.Background(), "foo", storage)
+	assert.NilError(t, err)
+	assert.Assert(t, is.Nil(ps))
+}
 
 func testBackendPermissionSet(t *testing.T) {
 	t.Helper()
@@ -50,6 +96,11 @@ func testBackendPermissionSet(t *testing.T) {
 
 func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 	t.Helper()
+
+	t.Run("FieldValidation", func(t *testing.T) {
+		t.Parallel()
+		testPermissionSetFieldValidation(t, op)
+	})
 
 	t.Run("HappyPath", func(t *testing.T) {
 		t.Parallel()
@@ -105,6 +156,11 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 
 func testBackendPathPermissionSetDelete(t *testing.T, op logical.Operation) {
 	t.Helper()
+
+	t.Run("FieldValidation", func(t *testing.T) {
+		t.Parallel()
+		testPermissionSetFieldValidation(t, op)
+	})
 
 	t.Run("HappyPath", func(t *testing.T) {
 		t.Parallel()
@@ -173,6 +229,11 @@ func testBackendPathPermissionSetDelete(t *testing.T, op logical.Operation) {
 
 func testBackendPathPermissionSetRead(t *testing.T, op logical.Operation) {
 	t.Helper()
+
+	t.Run("FieldValidation", func(t *testing.T) {
+		t.Parallel()
+		testPermissionSetFieldValidation(t, op)
+	})
 
 	t.Run("HappyPath", func(t *testing.T) {
 		t.Parallel()
@@ -325,4 +386,247 @@ func TestBackend_PathPermissionSetWriteUpdate(t *testing.T) {
 func TestBackend_PathPermissionSetList(t *testing.T) {
 	t.Parallel()
 	testBackendPathPermissionSetList(t, logical.ListOperation)
+}
+
+func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ConcurrentUpdatesSerialize", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+				keyRepos:          []string{testRepo1},
+				keyPerms:          map[string]string{"contents": "read"},
+			},
+		})
+		assert.NilError(t, err)
+
+		var getCalls atomic.Int32
+		firstReadDone := make(chan struct{})
+		releaseFirst := make(chan struct{})
+
+		wrapped := &blockingGetStorage{
+			Storage: storage,
+			onGet: func(_ string) {
+				if getCalls.Add(1) == 1 {
+					close(firstReadDone)
+					<-releaseFirst
+				}
+			},
+		}
+
+		firstErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      "permissionset/foo",
+				Data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepos:          []string{testRepo2},
+				},
+			})
+			firstErrCh <- reqErr
+		}()
+
+		<-firstReadDone
+
+		secondErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      "permissionset/foo",
+				Data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyPerms:          map[string]string{"issues": "write"},
+				},
+			})
+			secondErrCh <- reqErr
+		}()
+
+		var secondErr error
+		var secondFinishedEarly bool
+		select {
+		case secondErr = <-secondErrCh:
+			secondFinishedEarly = true
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+
+		assert.NilError(t, <-firstErrCh)
+		if !secondFinishedEarly {
+			secondErr = <-secondErrCh
+		}
+		assert.NilError(t, secondErr)
+
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.ReadOperation,
+			Path:      "permissionset/foo",
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, resp != nil)
+		assert.DeepEqual(t, resp.Data[keyRepos].([]string), []string{testRepo2})
+		assert.DeepEqual(t, resp.Data[keyPerms].(map[string]string), map[string]string{"issues": "write"})
+	})
+
+	t.Run("ConcurrentUpdateAndDeleteSerialize", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+				keyRepos:          []string{testRepo1},
+				keyPerms:          map[string]string{"contents": "read"},
+			},
+		})
+		assert.NilError(t, err)
+
+		var getCalls atomic.Int32
+		firstReadDone := make(chan struct{})
+		releaseFirst := make(chan struct{})
+
+		wrapped := &blockingGetStorage{
+			Storage: storage,
+			onGet: func(_ string) {
+				if getCalls.Add(1) == 1 {
+					close(firstReadDone)
+					<-releaseFirst
+				}
+			},
+		}
+
+		updateErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      "permissionset/foo",
+				Data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepos:          []string{testRepo2},
+				},
+			})
+			updateErrCh <- reqErr
+		}()
+
+		<-firstReadDone
+
+		deleteErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.DeleteOperation,
+				Path:      "permissionset/foo",
+			})
+			deleteErrCh <- reqErr
+		}()
+
+		var deleteErr error
+		var deleteFinishedEarly bool
+		select {
+		case deleteErr = <-deleteErrCh:
+			deleteFinishedEarly = true
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+
+		assert.NilError(t, <-updateErrCh)
+		if !deleteFinishedEarly {
+			deleteErr = <-deleteErrCh
+		}
+		assert.NilError(t, deleteErr)
+
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.ReadOperation,
+			Path:      "permissionset/foo",
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, is.Nil(resp))
+	})
+
+	t.Run("ConcurrentCreateUpdateDelete", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		const workers = 8
+		const iterations = 20
+
+		errCh := make(chan error, workers*iterations)
+		var wg sync.WaitGroup
+
+		for worker := range workers {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+
+				for iter := range iterations {
+					var req *logical.Request
+					switch (id + iter) % 4 {
+					case 0:
+						req = &logical.Request{
+							Storage:   storage,
+							Operation: logical.CreateOperation,
+							Path:      "permissionset/foo",
+							Data: map[string]any{
+								keyInstallationID: testInsID1,
+								keyRepos:          []string{testRepo1},
+								keyPerms:          map[string]string{"contents": "read"},
+							},
+						}
+					case 1:
+						req = &logical.Request{
+							Storage:   storage,
+							Operation: logical.UpdateOperation,
+							Path:      "permissionset/foo",
+							Data: map[string]any{
+								keyInstallationID: testInsID1,
+								keyRepos:          []string{testRepo2},
+							},
+						}
+					case 2:
+						req = &logical.Request{
+							Storage:   storage,
+							Operation: logical.ReadOperation,
+							Path:      "permissionset/foo",
+						}
+					default:
+						req = &logical.Request{
+							Storage:   storage,
+							Operation: logical.DeleteOperation,
+							Path:      "permissionset/foo",
+						}
+					}
+
+					if _, err := b.HandleRequest(context.Background(), req); err != nil {
+						errCh <- err
+					}
+				}
+			}(worker)
+		}
+
+		wg.Wait()
+		close(errCh)
+
+		for err := range errCh {
+			assert.NilError(t, err)
+		}
+	})
 }
