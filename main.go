@@ -5,26 +5,14 @@ import (
 	"os"
 
 	"github.com/hashicorp/go-hclog"
-	"github.com/openbao/openbao/api/v2"
 	"github.com/openbao/openbao/sdk/v2/plugin"
 
 	"github.com/rknightion/openbao-plugin-secrets-github/github"
 )
 
 func main() {
-	apiClientMeta := &api.PluginAPIClientMeta{}
-
-	flags := apiClientMeta.FlagSet()
-	if err := flags.Parse(os.Args[1:]); err != nil {
-		fatalErr(err)
-	}
-
-	tlsConfig := apiClientMeta.GetTLSConfig()
-	tlsProviderFunc := api.VaultPluginTLSProvider(tlsConfig)
-
 	if err := plugin.ServeMultiplex(&plugin.ServeOpts{
 		BackendFactoryFunc: github.Factory,
-		TLSProviderFunc:    tlsProviderFunc,
 	}); err != nil {
 		fatalErr(err)
 	}
