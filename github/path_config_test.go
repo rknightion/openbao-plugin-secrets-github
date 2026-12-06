@@ -12,6 +12,25 @@ import (
 	is "gotest.tools/assert/cmp"
 )
 
+func TestBackend_PathConfigSchema(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PrvKeySensitive", func(t *testing.T) {
+		t.Parallel()
+
+		b, _ := testBackend(t)
+
+		p := b.pathConfig()
+		assert.Assert(t, p != nil)
+
+		field, ok := p.Fields[keyPrvKey]
+		assert.Assert(t, ok)
+		assert.Assert(t, field != nil)
+		assert.Assert(t, field.DisplayAttrs != nil)
+		assert.Assert(t, field.DisplayAttrs.Sensitive)
+	})
+}
+
 func TestBackend_PathConfigRead(t *testing.T) {
 	t.Parallel()
 

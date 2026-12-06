@@ -56,6 +56,30 @@ func TestFactory(t *testing.T) {
 	}
 }
 
+func TestBackend_SpecialPaths(t *testing.T) {
+	t.Parallel()
+
+	t.Run("SealWrapStorage", func(t *testing.T) {
+		t.Parallel()
+
+		b, _ := testBackend(t)
+
+		sp := b.SpecialPaths()
+		assert.Assert(t, sp != nil)
+		assert.Assert(t, is.Contains(sp.SealWrapStorage, pathPatternConfig))
+	})
+
+	t.Run("Unauthenticated", func(t *testing.T) {
+		t.Parallel()
+
+		b, _ := testBackend(t)
+
+		sp := b.SpecialPaths()
+		assert.Assert(t, sp != nil)
+		assert.DeepEqual(t, sp.Unauthenticated, []string{pathPatternInfo, pathPatternMetrics})
+	})
+}
+
 type failVerb int
 
 const (
