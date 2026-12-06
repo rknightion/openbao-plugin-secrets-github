@@ -95,11 +95,20 @@ func NewClient(config *Config) (*Client, error) {
 		return nil, fmt.Errorf("%s: %w", errParsingBaseURL, err)
 	}
 
-	installationsURL := baseURL.ResolveReference(&url.URL{Path: "app/installations"})
+	// Ensure baseURL has a trailing slash so ResolveReference preserves any
+	// configured path prefix (such as /api/v3 on GitHub Enterprise Server).
+	resolvedBaseURL := *baseURL
+	resolvedBaseURL.Path = strings.TrimRight(resolvedBaseURL.Path, "/") + "/"
+
+	if resolvedBaseURL.RawPath != "" {
+		resolvedBaseURL.RawPath = strings.TrimRight(resolvedBaseURL.RawPath, "/") + "/"
+	}
+
+	installationsURL := resolvedBaseURL.ResolveReference(&url.URL{Path: "app/installations"})
 
 	return &Client{
 		Config:        config,
-		revocationURL: baseURL.ResolveReference(&url.URL{Path: "installation/token"}),
+		revocationURL: resolvedBaseURL.ResolveReference(&url.URL{Path: "installation/token"}),
 		revocationClient: &http.Client{
 			Timeout:   reqTimeout,
 			Transport: transport,
@@ -228,17 +237,8 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	// If excluding repository metadata, reduce memory consumption by trimming
 	// it to a simple list of repository names.
 	if c.ExcludeRepositoryMetadata {
-		if repositoriesKey, ok := resData["repositories"]; ok {
-			var (
-				repos     = repositoriesKey.([]any)
-				repoNames = make([]any, 0, len(repos))
-			)
-
-			for _, repo := range repos {
-				repoNames = append(repoNames, repo.(map[string]any)["name"])
-			}
-
-			resData["repositories"] = repoNames
+		if repos, ok := resData["repositories"].([]any); ok {
+			resData["repositories"] = trimRepositoryMetadata(repos)
 		}
 	}
 
@@ -274,6 +274,23 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	}
 
 	return tokRes, nil
+}
+
+func trimRepositoryMetadata(repos []any) []any {
+	repoNames := make([]any, 0, len(repos))
+
+	for _, repo := range repos {
+		repoMap, ok := repo.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		if name, hasName := repoMap["name"]; hasName {
+			repoNames = append(repoNames, name)
+		}
+	}
+
+	return repoNames
 }
 
 func (c *Client) accessTokenURLForInstallationID(installationID int) (*url.URL, error) {
@@ -330,47 +347,54 @@ func (c *Client) installationID(ctx context.Context, orgName string) (int, error
 func (c *Client) fetchInstallations(ctx context.Context) ([]installation, error) {
 	var allInstallations []installation
 
-	url := c.installationsURL.String()
-	for url != "" {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	pageURL := c.installationsURL.String()
+	for pageURL != "" {
+		instResult, nextPageURL, err := c.fetchInstallationsPage(ctx, pageURL)
 		if err != nil {
 			return nil, err
 		}
 
-		req.Header.Set("User-Agent", projectName)
-
-		// Perform the request, re-using the client's shared transport.
-		res, err := c.installationsClient.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
-		}
-
-		defer res.Body.Close() //nolint:errcheck
-
-		if statusCode(res.StatusCode).Unsuccessful() {
-			var bodyBytes []byte
-
-			if bodyBytes, err = io.ReadAll(res.Body); err != nil {
-				return nil, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
-			}
-
-			bodyErr := fmt.Errorf("%s: %s", res.Status, string(bodyBytes))
-
-			return nil, fmt.Errorf("%s: %w", errUnableToGetInstallations, bodyErr)
-		}
-
-		var instResult []installation
-		if err = json.NewDecoder(res.Body).Decode(&instResult); err != nil {
-			return nil, fmt.Errorf("%s: %w", errUnableToDecodeInstallationsRes, err)
-		}
-
 		allInstallations = append(allInstallations, instResult...)
-
-		// Check for pagination
-		url = getNextPageURL(res.Header.Get("Link"))
+		pageURL = nextPageURL
 	}
 
 	return allInstallations, nil
+}
+
+func (c *Client) fetchInstallationsPage(ctx context.Context, pageURL string) ([]installation, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pageURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+
+	req.Header.Set("User-Agent", projectName)
+
+	// Perform the request, re-using the client's shared transport.
+	res, err := c.installationsClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+	}
+
+	defer res.Body.Close() //nolint:errcheck
+
+	if statusCode(res.StatusCode).Unsuccessful() {
+		var bodyBytes []byte
+
+		if bodyBytes, err = io.ReadAll(res.Body); err != nil {
+			return nil, "", fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+		}
+
+		bodyErr := fmt.Errorf("%s: %s", res.Status, string(bodyBytes))
+
+		return nil, "", fmt.Errorf("%s: %w", errUnableToGetInstallations, bodyErr)
+	}
+
+	var instResult []installation
+	if err = json.NewDecoder(res.Body).Decode(&instResult); err != nil {
+		return nil, "", fmt.Errorf("%s: %w", errUnableToDecodeInstallationsRes, err)
+	}
+
+	return instResult, getNextPageURL(res.Header.Get("Link")), nil
 }
 
 // getNextPageURL parses the Link header to find the URL for the next page.
