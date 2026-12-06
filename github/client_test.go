@@ -5,13 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bradleyfalzon/ghinstallation/v2"
+	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"gotest.tools/assert"
 
@@ -626,4 +630,704 @@ func TestNewClient_WithProxy(t *testing.T) {
 	proxy, err := transport.Proxy(req)
 	assert.NilError(t, err)
 	assert.Equal(t, proxy.String(), proxyURL)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type trackingReadCloser struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (r *trackingReadCloser) Close() error {
+	r.closed.Store(true)
+	return nil
+}
+
+func TestNewClient_BaseURLPathPrefix(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name             string
+		baseURL          string
+		wantInstallURL   string
+		wantRevokeURL    string
+		wantAccessTokURL string
+	}{
+		{
+			name:             "PublicAPINoSlash",
+			baseURL:          "https://api.github.com",
+			wantInstallURL:   "https://api.github.com/app/installations",
+			wantRevokeURL:    "https://api.github.com/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://api.github.com/%s", testPath),
+		},
+		{
+			name:             "PublicAPIWithSlash",
+			baseURL:          "https://api.github.com/",
+			wantInstallURL:   "https://api.github.com/app/installations",
+			wantRevokeURL:    "https://api.github.com/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://api.github.com/%s", testPath),
+		},
+		{
+			name:             "GHESPathPrefixNoSlash",
+			baseURL:          "https://ghe.example.com/api/v3",
+			wantInstallURL:   "https://ghe.example.com/api/v3/app/installations",
+			wantRevokeURL:    "https://ghe.example.com/api/v3/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://ghe.example.com/api/v3/%s", testPath),
+		},
+		{
+			name:             "GHESPathPrefixWithSlash",
+			baseURL:          "https://ghe.example.com/api/v3/",
+			wantInstallURL:   "https://ghe.example.com/api/v3/app/installations",
+			wantRevokeURL:    "https://ghe.example.com/api/v3/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://ghe.example.com/api/v3/%s", testPath),
+		},
+		{
+			name:             "GHESMultiSegmentPrefixNoSlash",
+			baseURL:          "https://ghe.example.com/github/api/v3",
+			wantInstallURL:   "https://ghe.example.com/github/api/v3/app/installations",
+			wantRevokeURL:    "https://ghe.example.com/github/api/v3/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://ghe.example.com/github/api/v3/%s", testPath),
+		},
+		{
+			name:             "GHESMultiSegmentPrefixWithSlash",
+			baseURL:          "https://ghe.example.com/github/api/v3/",
+			wantInstallURL:   "https://ghe.example.com/github/api/v3/app/installations",
+			wantRevokeURL:    "https://ghe.example.com/github/api/v3/installation/token",
+			wantAccessTokURL: fmt.Sprintf("https://ghe.example.com/github/api/v3/%s", testPath),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c, err := NewClient(&Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: tc.baseURL,
+			})
+			assert.NilError(t, err)
+			assert.Equal(t, c.installationsURL.String(), tc.wantInstallURL)
+			assert.Equal(t, c.revocationURL.String(), tc.wantRevokeURL)
+
+			accessTokURL, err := c.accessTokenURLForInstallationID(testInsID1)
+			assert.NilError(t, err)
+			assert.Equal(t, accessTokURL.String(), tc.wantAccessTokURL)
+		})
+	}
+}
+
+func TestClient_BaseURLPathPrefix(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		urlSuffix string
+	}{
+		{
+			name:      "WithoutTrailingSlash",
+			urlSuffix: "/api/v3",
+		},
+		{
+			name:      "WithTrailingSlash",
+			urlSuffix: "/api/v3/",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				mu       sync.Mutex
+				requests []string
+			)
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v3/app/installations":
+					w.Header().Set("Content-Type", "application/json")
+					body, _ := json.Marshal([]map[string]any{
+						{
+							"id": testInsID1,
+							"account": map[string]any{
+								"login": testOrgName1,
+							},
+						},
+					})
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(body)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v3/"+testPath:
+					w.Header().Set("Content-Type", "application/json")
+					body, _ := json.Marshal(map[string]any{
+						"token":      testToken,
+						"expires_at": testTokenExp,
+					})
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write(body)
+				case r.Method == http.MethodDelete && r.URL.Path == "/api/v3/installation/token":
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: ts.URL + tc.urlSuffix,
+			})
+			assert.NilError(t, err)
+
+			ctx := context.Background()
+
+			listRes, err := client.ListInstallations(ctx)
+			assert.NilError(t, err)
+			assert.Equal(t, listRes.Data[testOrgName1], testInsID1)
+
+			tokByIDRes, err := client.Token(ctx, &tokenRequest{InstallationID: testInsID1})
+			assert.NilError(t, err)
+			assert.Equal(t, tokByIDRes.Data["token"], testToken)
+
+			tokByOrgRes, err := client.Token(ctx, &tokenRequest{OrgName: testOrgName1})
+			assert.NilError(t, err)
+			assert.Equal(t, tokByOrgRes.Data["token"], testToken)
+			assert.Equal(t, tokByOrgRes.Data["installation_id"], testInsID1)
+
+			_, err = client.RevokeToken(ctx, testToken)
+			assert.NilError(t, err)
+
+			mu.Lock()
+			gotRequests := append([]string(nil), requests...)
+			mu.Unlock()
+
+			wantRequests := []string{
+				"GET /api/v3/app/installations",
+				"POST /api/v3/" + testPath,
+				"GET /api/v3/app/installations",
+				"POST /api/v3/" + testPath,
+				"DELETE /api/v3/installation/token",
+			}
+			assert.DeepEqual(t, gotRequests, wantRequests)
+		})
+	}
+}
+
+func TestClient_Token_ExcludeRepositoryMetadata(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name                      string
+		excludeRepositoryMetadata bool
+		responsePayload           map[string]any
+		assertRepos               func(t *testing.T, data map[string]any)
+	}{
+		{
+			name:                      "FalsePreservesFullMetadata",
+			excludeRepositoryMetadata: false,
+			responsePayload: map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+				"repositories": []map[string]any{
+					{"id": testRepoID1, "name": testRepo1},
+					{"id": testRepoID2, "name": testRepo2},
+				},
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+
+				want := []any{
+					map[string]any{"id": float64(testRepoID1), "name": testRepo1},
+					map[string]any{"id": float64(testRepoID2), "name": testRepo2},
+				}
+				assert.DeepEqual(t, data["repositories"], want)
+			},
+		},
+		{
+			name:                      "TrueTrimsRepositoryObjectsToNames",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+				"repositories": []map[string]any{
+					{"id": testRepoID1, "name": testRepo1},
+					{"id": testRepoID2, "name": testRepo2},
+				},
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+				assert.DeepEqual(t, data["repositories"], []any{testRepo1, testRepo2})
+			},
+		},
+		{
+			name:                      "TrueHandlesNullRepositories",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":        testToken,
+				"expires_at":   testTokenExp,
+				"repositories": nil,
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+
+				val, exists := data["repositories"]
+				assert.Assert(t, exists)
+				assert.Assert(t, is.Nil(val))
+			},
+		},
+		{
+			name:                      "TrueHandlesMissingRepositories",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+
+				_, exists := data["repositories"]
+				assert.Assert(t, !exists)
+			},
+		},
+		{
+			name:                      "TrueHandlesNonSliceRepositories",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":        testToken,
+				"expires_at":   testTokenExp,
+				"repositories": "unexpected",
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+				assert.Equal(t, data["repositories"], "unexpected")
+			},
+		},
+		{
+			name:                      "TrueHandlesMalformedRepositoryEntries",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+				"repositories": []any{
+					nil,
+					"not-a-map",
+					map[string]any{"id": testRepoID1},
+					map[string]any{"id": testRepoID2, "name": testRepo2},
+				},
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+				assert.DeepEqual(t, data["repositories"], []any{testRepo2})
+			},
+		},
+		{
+			name:                      "TrueHandlesEmptyRepositoriesSlice",
+			excludeRepositoryMetadata: true,
+			responsePayload: map[string]any{
+				"token":        testToken,
+				"expires_at":   testTokenExp,
+				"repositories": []any{},
+			},
+			assertRepos: func(t *testing.T, data map[string]any) {
+				t.Helper()
+				assert.DeepEqual(t, data["repositories"], []any{})
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				body, _ := json.Marshal(tc.responsePayload)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(body)
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{
+				AppID:                     testAppID1,
+				PrvKey:                    testPrvKeyValid,
+				BaseURL:                   ts.URL,
+				ExcludeRepositoryMetadata: tc.excludeRepositoryMetadata,
+			})
+			assert.NilError(t, err)
+
+			res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+			assert.NilError(t, err)
+			assert.Equal(t, res.Data["token"], testToken)
+			tc.assertRepos(t, res.Data)
+		})
+	}
+
+	t.Run("ConfigUpdateRoundTrip", func(t *testing.T) {
+		t.Parallel()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := json.Marshal(map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+				"repositories": []map[string]any{
+					{"id": testRepoID1, "name": testRepo1},
+					{"id": testRepoID2, "name": testRepo2},
+				},
+			})
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		}))
+		defer ts.Close()
+
+		cfg := NewConfig()
+		changed, err := cfg.Update(&framework.FieldData{
+			Raw: map[string]any{
+				keyAppID:                     testAppID1,
+				keyPrvKey:                    testPrvKeyValid,
+				keyBaseURL:                   ts.URL,
+				keyExcludeRepositoryMetadata: true,
+			},
+			Schema: (&backend{}).pathConfig().Fields,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, changed)
+		assert.Assert(t, cfg.ExcludeRepositoryMetadata)
+
+		rawCfg, err := json.Marshal(cfg)
+		assert.NilError(t, err)
+
+		var roundTripped Config
+		assert.NilError(t, json.Unmarshal(rawCfg, &roundTripped))
+		assert.Assert(t, roundTripped.ExcludeRepositoryMetadata)
+
+		client, err := NewClient(&roundTripped)
+		assert.NilError(t, err)
+		assert.Assert(t, client.ExcludeRepositoryMetadata)
+
+		res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+		assert.DeepEqual(t, res.Data["repositories"], []any{testRepo1, testRepo2})
+	})
+}
+
+func TestClient_FetchInstallations_Pagination(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ListInstallationsMultiPageClosesBodyPerPage", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		var (
+			mu               sync.Mutex
+			bodies           []*trackingReadCloser
+			closedBeforeNext []bool
+		)
+
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			if len(bodies) > 0 {
+				prev := bodies[len(bodies)-1]
+				closedBeforeNext = append(closedBeforeNext, prev.closed.Load())
+			}
+
+			header := make(http.Header)
+			var payload []map[string]any
+
+			switch req.URL.Query().Get("page") {
+			case "":
+				header.Set("Link", fmt.Sprintf(`<%s/app/installations?page=2>; rel="next"`, testBaseURLValid))
+				payload = []map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				}
+			case "2":
+				header.Set("Link", fmt.Sprintf(`<%s/app/installations?page=3>; rel="next"`, testBaseURLValid))
+				payload = []map[string]any{
+					{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+				}
+			case "3":
+				payload = []map[string]any{
+					{"id": 5018417, "account": map[string]any{"login": "test-3"}},
+				}
+			default:
+				return nil, fmt.Errorf("unexpected page %q", req.URL.Query().Get("page"))
+			}
+
+			bodyBytes, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+
+			rc := &trackingReadCloser{Reader: strings.NewReader(string(bodyBytes))}
+			bodies = append(bodies, rc)
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     header,
+				Body:       rc,
+				Request:    req,
+			}, nil
+		})
+
+		res, err := client.ListInstallations(context.Background())
+		assert.NilError(t, err)
+		assert.DeepEqual(t, res.Data, map[string]any{
+			testOrgName1: testInsID1,
+			testOrgName2: testInsID2,
+			"test-3":     5018417,
+		})
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		assert.Equal(t, len(bodies), 3)
+		assert.DeepEqual(t, closedBeforeNext, []bool{true, true})
+		for _, b := range bodies {
+			assert.Assert(t, b.closed.Load())
+		}
+	})
+
+	t.Run("TokenOrgLookupMultiPageClosesBodyPerPage", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		var (
+			mu               sync.Mutex
+			bodies           []*trackingReadCloser
+			closedBeforeNext []bool
+		)
+
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			if len(bodies) > 0 {
+				prev := bodies[len(bodies)-1]
+				closedBeforeNext = append(closedBeforeNext, prev.closed.Load())
+			}
+
+			header := make(http.Header)
+
+			if req.Method == http.MethodPost && req.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsID2) {
+				bodyBytes, marshalErr := json.Marshal(map[string]any{
+					"token":      testToken,
+					"expires_at": testTokenExp,
+				})
+				if marshalErr != nil {
+					return nil, marshalErr
+				}
+
+				rc := &trackingReadCloser{Reader: strings.NewReader(string(bodyBytes))}
+				bodies = append(bodies, rc)
+
+				return &http.Response{
+					StatusCode: http.StatusCreated,
+					Status:     "201 Created",
+					Header:     header,
+					Body:       rc,
+					Request:    req,
+				}, nil
+			}
+
+			var payload []map[string]any
+			switch req.URL.Query().Get("page") {
+			case "":
+				header.Set("Link", fmt.Sprintf(`<%s/app/installations?page=2>; rel="next"`, testBaseURLValid))
+				payload = []map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				}
+			case "2":
+				payload = []map[string]any{
+					{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+				}
+			default:
+				return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL.String())
+			}
+
+			bodyBytes, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+
+			rc := &trackingReadCloser{Reader: strings.NewReader(string(bodyBytes))}
+			bodies = append(bodies, rc)
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     header,
+				Body:       rc,
+				Request:    req,
+			}, nil
+		})
+
+		res, err := client.Token(context.Background(), &tokenRequest{OrgName: testOrgName2})
+		assert.NilError(t, err)
+		assert.Equal(t, res.Data["token"], testToken)
+		assert.Equal(t, res.Data["installation_id"], testInsID2)
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		assert.Equal(t, len(bodies), 3)
+		assert.DeepEqual(t, closedBeforeNext, []bool{true, true})
+		for _, b := range bodies {
+			assert.Assert(t, b.closed.Load())
+		}
+	})
+
+	t.Run("MultiPageErrorClosesAllBodies", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		var (
+			mu                sync.Mutex
+			bodies            []*trackingReadCloser
+			closedBeforePage2 bool
+		)
+
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			mu.Lock()
+			defer mu.Unlock()
+
+			header := make(http.Header)
+
+			if req.URL.Query().Get("page") == "" {
+				header.Set("Link", fmt.Sprintf(`<%s/app/installations?page=2>; rel="next"`, testBaseURLValid))
+				bodyBytes, marshalErr := json.Marshal([]map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				})
+				if marshalErr != nil {
+					return nil, marshalErr
+				}
+
+				rc := &trackingReadCloser{Reader: strings.NewReader(string(bodyBytes))}
+				bodies = append(bodies, rc)
+
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Status:     "200 OK",
+					Header:     header,
+					Body:       rc,
+					Request:    req,
+				}, nil
+			}
+
+			closedBeforePage2 = bodies[0].closed.Load()
+			rc := &trackingReadCloser{Reader: strings.NewReader("server error")}
+			bodies = append(bodies, rc)
+
+			return &http.Response{
+				StatusCode: http.StatusInternalServerError,
+				Status:     "500 Internal Server Error",
+				Header:     header,
+				Body:       rc,
+				Request:    req,
+			}, nil
+		})
+
+		_, err = client.ListInstallations(context.Background())
+		assert.ErrorContains(t, err, errUnableToGetInstallations.Error())
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		assert.Assert(t, closedBeforePage2)
+		assert.Equal(t, len(bodies), 2)
+		for _, b := range bodies {
+			assert.Assert(t, b.closed.Load())
+		}
+	})
+
+	t.Run("MultiPageHTTPServer", func(t *testing.T) {
+		t.Parallel()
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsID2) {
+				w.Header().Set("Content-Type", "application/json")
+				body, _ := json.Marshal(map[string]any{
+					"token":      testToken,
+					"expires_at": testTokenExp,
+				})
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(body)
+				return
+			}
+
+			if r.Method == http.MethodGet && r.URL.Path == "/app/installations" {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Query().Get("page") == "2" {
+					body, _ := json.Marshal([]map[string]any{
+						{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+					})
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(body)
+					return
+				}
+
+				w.Header().Set("Link", fmt.Sprintf(`<http://%s/app/installations?page=2>; rel="next"`, r.Host))
+				body, _ := json.Marshal([]map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				})
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(body)
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer ts.Close()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: ts.URL,
+		})
+		assert.NilError(t, err)
+
+		ctx := context.Background()
+
+		listRes, err := client.ListInstallations(ctx)
+		assert.NilError(t, err)
+		assert.DeepEqual(t, listRes.Data, map[string]any{
+			testOrgName1: testInsID1,
+			testOrgName2: testInsID2,
+		})
+
+		tokRes, err := client.Token(ctx, &tokenRequest{OrgName: testOrgName2})
+		assert.NilError(t, err)
+		assert.Equal(t, tokRes.Data["token"], testToken)
+		assert.Equal(t, tokRes.Data["installation_id"], testInsID2)
+	})
 }
