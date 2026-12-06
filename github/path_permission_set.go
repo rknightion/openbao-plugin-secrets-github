@@ -246,23 +246,13 @@ func (b *backend) pathPermissionSetCreateUpdate(
 	nameRaw := d.Get("name")
 	name := nameRaw.(string)
 
-	b.permissionsetLock.Lock()
-	defer b.permissionsetLock.Unlock()
-
-	ps, err := getPermissionSet(ctx, name, req.Storage)
-	if err != nil {
-		return nil, err
+	ps := &PermissionSet{
+		Name: name,
+		TokenRequest: &tokenRequest{
+			InstallationID: d.Get(keyInstallationID).(int),
+			OrgName:        d.Get(keyOrgName).(string),
+		},
 	}
-
-	if ps == nil {
-		ps = &PermissionSet{
-			Name:         name,
-			TokenRequest: new(tokenRequest),
-		}
-	}
-
-	ps.TokenRequest.InstallationID = d.Get(keyInstallationID).(int)
-	ps.TokenRequest.OrgName = d.Get(keyOrgName).(string)
 
 	if ps.TokenRequest.InstallationID == 0 && ps.TokenRequest.OrgName == "" {
 		return logical.ErrorResponse(
@@ -272,13 +262,20 @@ func (b *backend) pathPermissionSetCreateUpdate(
 		), nil
 	}
 
-	if err = setConstraints(d, &ps.TokenRequest.tokenConstraints); err != nil {
+	if err := setConstraints(d, &ps.TokenRequest.tokenConstraints); err != nil {
 		return logical.ErrorResponse(err.Error()), nil
 	}
 
-	// Save permissions set
-	if err = ps.save(ctx, req.Storage); err != nil {
-		return logical.ErrorResponse(err.Error()), nil
+	b.permissionsetLock.Lock()
+	defer b.permissionsetLock.Unlock()
+
+	if _, err := getPermissionSet(ctx, name, req.Storage); err != nil {
+		return nil, err
+	}
+
+	// Save permissions set.
+	if err := ps.save(ctx, req.Storage); err != nil {
+		return nil, err
 	}
 
 	return nil, nil
