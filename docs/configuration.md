@@ -50,6 +50,10 @@ it reads as an empty string.
   either parse is rejected with a 400 before it is ever persisted.
 - `base_url` is parsed with `url.ParseRequestURI` at write time; an unparseable value is rejected
   with a 400.
+- Changing `base_url` when a private key (`prv_key`) is already configured requires supplying
+  `prv_key` in the same request; otherwise the write is rejected with HTTP 400 and leaves the
+  stored configuration unchanged (see [Security](security.md#configuration-write-validation)).
+  Updating `github/config` with the same `base_url` does not require `prv_key`.
 - An unrecognized field name in the request body is rejected outright (400, naming the unknown
   field(s)) — every write path on this engine validates the request against its schema before
   doing anything else.

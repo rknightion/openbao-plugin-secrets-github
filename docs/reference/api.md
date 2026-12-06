@@ -71,6 +71,23 @@ returned).
 
 Removes the stored configuration and invalidates the cached GitHub client. No response body.
 
+## `GET /github/installations`
+
+Lists every GitHub App installation associated with the configured App. Requires normal OpenBao
+authentication and policy authorization (unlike `github/info` and `github/metrics`, it is not
+unauthenticated). Only `GET` (`bao read`) is supported.
+
+**Parameters:** none. Any supplied field is rejected with HTTP 400 (`unknown field` / `unknown fields`).
+
+**Response:** a map of GitHub account or organization login names (`account.login`, string) to their
+numeric App installation IDs (`id`, int). The engine follows GitHub `Link` (`rel="next"`)
+pagination headers automatically and combines all pages into a single response.
+
+**Errors:** returns an error if the engine is unconfigured or client initialisation fails, if reading
+config from storage fails, or if GitHub's `GET /app/installations` API call fails, returns
+undecodable JSON, or returns a non-2xx status (in which case GitHub's HTTP status and response body
+are included verbatim).
+
 ## `POST /github/token`
 
 Mint a GitHub App installation token with a caller-specified scope. `GET`, `POST` and the
