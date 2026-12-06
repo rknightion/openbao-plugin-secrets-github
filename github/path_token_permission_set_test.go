@@ -20,7 +20,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 
 	t.Run("FailedValidation", func(t *testing.T) {
 		t.Parallel()
-		testFieldValidation(t, op, pathPatternConfig)
+		testFieldValidation(t, op, fmt.Sprintf("%s/foo", pathPatternToken))
 	})
 
 	t.Run("HappyPath", func(t *testing.T) {
@@ -182,10 +182,21 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 
 		_, err = b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
+		})
+		assert.NilError(t, err)
+
+		r, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
 			Operation: op,
 			Path:      fmt.Sprintf("%s/foo", pathPatternToken),
 		})
-		assert.Assert(t, err == nil)
+		assert.ErrorContains(t, err, errUnableToCreateAccessToken.Error())
+		assert.Assert(t, is.Nil(r))
 	})
 }
 

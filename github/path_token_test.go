@@ -20,7 +20,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 
 	t.Run("FailedValidation", func(t *testing.T) {
 		t.Parallel()
-		testFieldValidation(t, op, pathPatternConfig)
+		testFieldValidation(t, op, pathPatternToken)
 	})
 
 	t.Run("HappyPath", func(t *testing.T) {

@@ -15,8 +15,6 @@ import (
 )
 
 func TestBackend_PathMetricsRead(t *testing.T) {
-	t.Parallel()
-
 	t.Run("HappyPath", func(t *testing.T) {
 		b, storage := testBackend(t)
 
@@ -94,7 +92,7 @@ func TestBackend_PathMetricsRead(t *testing.T) {
 
 		// Empty the metric registry.
 		oldRegistry := prometheus.DefaultGatherer
-		defer func() { prometheus.DefaultGatherer = oldRegistry }()
+		t.Cleanup(func() { prometheus.DefaultGatherer = oldRegistry })
 		prometheus.DefaultGatherer = prometheus.NewRegistry()
 
 		res, err := b.HandleRequest(context.Background(), &logical.Request{
