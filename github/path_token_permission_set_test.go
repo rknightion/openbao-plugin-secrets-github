@@ -145,6 +145,16 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 		assert.Assert(t, is.Nil(r))
 	})
 
+	t.Run("MissingPermissionSet", func(t *testing.T) {
+		t.Parallel()
+		testPathTokenPermissionSetMissing(t, op)
+	})
+
+	t.Run("FailedPermissionSetStorage", func(t *testing.T) {
+		t.Parallel()
+		testPathTokenPermissionSetStorageError(t, op)
+	})
+
 	t.Run("FailedCreate", func(t *testing.T) {
 		t.Parallel()
 
@@ -176,6 +186,84 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 			Path:      fmt.Sprintf("%s/foo", pathPatternToken),
 		})
 		assert.Assert(t, err == nil)
+	})
+}
+
+func testPathTokenPermissionSetMissing(t *testing.T, op logical.Operation) {
+	t.Helper()
+
+	b, storage := testBackend(t)
+
+	_, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: logical.CreateOperation,
+		Path:      pathPatternConfig,
+		Data: map[string]any{
+			keyAppID:   testAppID1,
+			keyPrvKey:  testPrvKeyValid,
+			keyBaseURL: testBaseURLValid,
+		},
+	})
+	assert.NilError(t, err)
+
+	r, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: op,
+		Path:      fmt.Sprintf("%s/nonexistent", pathPatternToken),
+	})
+	assert.NilError(t, err)
+	assert.Assert(t, r != nil)
+	assert.Assert(t, strings.Contains(
+		r.Data["error"].(string),
+		"permission set 'nonexistent' does not exist",
+	))
+}
+
+func testPathTokenPermissionSetStorageError(t *testing.T, op logical.Operation) {
+	t.Helper()
+
+	b, storage := testBackend(t)
+
+	_, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: logical.CreateOperation,
+		Path:      pathPatternConfig,
+		Data: map[string]any{
+			keyAppID:   testAppID1,
+			keyPrvKey:  testPrvKeyValid,
+			keyBaseURL: testBaseURLValid,
+		},
+	})
+	assert.NilError(t, err)
+
+	// Prime the cached GitHub client so HandleRequest reaches getPermissionSet
+	// before hitting the storage read failure.
+	_, done, err := b.Client(context.Background(), storage)
+	assert.NilError(t, err)
+	done()
+
+	_, failStorage := testBackend(t, failVerbRead)
+
+	r, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   failStorage,
+		Operation: op,
+		Path:      fmt.Sprintf("%s/foo", pathPatternToken),
+	})
+	assert.ErrorContains(t, err, errUnableToGetPermissionSet.Error())
+	assert.Assert(t, is.Nil(r))
+}
+
+func TestBackend_PathTokenPermissionSetRead(t *testing.T) {
+	t.Parallel()
+
+	t.Run("MissingPermissionSet", func(t *testing.T) {
+		t.Parallel()
+		testPathTokenPermissionSetMissing(t, logical.ReadOperation)
+	})
+
+	t.Run("FailedPermissionSetStorage", func(t *testing.T) {
+		t.Parallel()
+		testPathTokenPermissionSetStorageError(t, logical.ReadOperation)
 	})
 }
 
