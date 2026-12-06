@@ -107,6 +107,11 @@ fresh token just as a write does, regardless of HTTP verb.
 At least one of `installation_id` or `org_name` is required; omitting both returns an error
 response (not an OpenBao-level 400 — a `logical.ErrorResponse`).
 
+`repositories`, `repository_ids`, and `permissions` are optional: omit a field to leave that
+dimension unconstrained. Passing an explicit empty value (`[]`, `{}`, `""`, or `null`) returns an
+HTTP 400 error response rather than minting an unconstrained token, because GitHub treats a missing
+constraint as full installation access and OpenBao policy `allowed_parameters` permits empty lists.
+
 **Response fields:** the GitHub installation access token API response (`token`, `expires_at`,
 `permissions`, `repositories`, etc. — see
 [GitHub's create-an-installation-access-token docs](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
@@ -136,6 +141,10 @@ Store, inspect, or remove a named, fixed token request. See
 Same field set as `github/token` above (`installation_id`, `org_name`, `repositories`,
 `repository_ids`, `permissions`), stored under `:name` rather than used immediately. `CREATE` and
 `UPDATE` are equivalent — writing an existing name overwrites the stored request.
+
+Passing an explicit empty value (`[]`, `{}`, `""`, or `null`) for `repositories`, `repository_ids`,
+or `permissions` returns an HTTP 400 error response without saving the permission set; omit a
+constraint field to leave it unconstrained.
 
 ### `GET /github/permissionset/:name` (read)
 

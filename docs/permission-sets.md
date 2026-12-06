@@ -34,6 +34,11 @@ Either `installation_id` or `org_name` is required; if both are given, `installa
 precedence. The same `repositories`, `repository_ids`, and `permissions` fields from
 [`github/token`](reference/api.md#post-githubtoken) apply here — they're stored, not requested.
 
+Omit `repositories`, `repository_ids`, or `permissions` to leave that dimension unconstrained.
+Passing an explicit empty value (`[]`, `{}`, `""`, or `null`) for any of those fields returns an
+HTTP 400 error rather than saving an unconstrained permission set, preventing an empty list from
+bypassing policy restrictions.
+
 Minting a token from the set takes no scope arguments at all:
 
 ```sh
