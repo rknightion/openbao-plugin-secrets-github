@@ -56,6 +56,13 @@ const (
 	errUnableToGetPermissionSet       = Error("unable to get permission set")
 )
 
+const (
+	keyAfter  = "after"
+	descAfter = "Optional entry to begin listing after, not required to exist."
+	keyLimit  = "limit"
+	descLimit = "Optional maximum number of entries to return."
+)
+
 // PermissionSet models the data and methods needed for storing and retrieving
 // permission sets in Vault.
 type PermissionSet struct {
@@ -163,9 +170,21 @@ func (b *backend) pathPermissionSetList() *framework.Path {
 	// Paths for listing configured permission sets.
 	return &framework.Path{
 		Pattern: fmt.Sprintf("%s?/?", pathPatternPermissionSets),
+		Fields: map[string]*framework.FieldSchema{
+			keyAfter: {
+				Type:        framework.TypeString,
+				Description: descAfter,
+				Query:       true,
+			},
+			keyLimit: {
+				Type:        framework.TypeInt,
+				Description: descLimit,
+				Query:       true,
+			},
+		},
 		Operations: map[logical.Operation]framework.OperationHandler{
 			logical.ListOperation: &framework.PathOperation{
-				Callback: b.pathPermissionSetListRead,
+				Callback: withFieldValidator(b.pathPermissionSetListRead),
 			},
 		},
 		HelpSynopsis:    pathListPermissionSetHelpSyn,
@@ -274,9 +293,12 @@ func (b *backend) pathPermissionSetCreateUpdate(
 }
 
 func (b *backend) pathPermissionSetListRead(
-	ctx context.Context, req *logical.Request, _ *framework.FieldData,
+	ctx context.Context, req *logical.Request, d *framework.FieldData,
 ) (*logical.Response, error) {
-	permissionsets, err := req.Storage.List(ctx, "permissionset/")
+	after := d.Get(keyAfter).(string)
+	limit := d.Get(keyLimit).(int)
+
+	permissionsets, err := req.Storage.ListPage(ctx, "permissionset/", after, limit)
 	if err != nil {
 		return nil, err
 	}
