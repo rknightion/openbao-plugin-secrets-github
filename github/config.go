@@ -17,6 +17,7 @@ const (
 	errUnableToParseBaseURL = Error("unable to parse base URL")
 	errFieldDataNil         = Error("field data passed for updating was nil")
 	errKeyNotPEMFormat      = Error("key is not a PEM formatted RSA private key")
+	errBaseURLNeedsPrvKey   = Error("prv_key must be provided when changing base_url")
 )
 
 // Config holds all configuration for the backend.
@@ -52,47 +53,77 @@ func (c *Config) Update(d *framework.FieldData) (bool, error) { //nolint:cyclop
 		return false, errFieldDataNil
 	}
 
+	// Work on a copy so a failed update never leaves c partially mutated.
+	next := *c
+
 	// Track changes to the configuration.
 	var changed bool
 
 	if baseURL, ok := d.GetOk(keyBaseURL); ok {
-		nv, err := url.ParseRequestURI(baseURL.(string))
+		_, hasPrvKey := d.GetOk(keyPrvKey)
+
+		nv, err := validateBaseURLUpdate(baseURL.(string), next.BaseURL, next.PrvKey, hasPrvKey)
 		if err != nil {
-			return false, fmt.Errorf("%s: %w", errUnableToParseBaseURL, err)
+			return false, err
 		}
 
-		if c.BaseURL != nv.String() {
-			c.BaseURL = nv.String()
+		if next.BaseURL != nv {
+			next.BaseURL = nv
 			changed = true
 		}
 	}
 
 	if prvKey, ok := d.GetOk(keyPrvKey); ok {
-		if nv := strings.TrimSpace(prvKey.(string)); c.PrvKey != nv {
+		if nv := strings.TrimSpace(prvKey.(string)); next.PrvKey != nv {
 			if err := validatePrvKeyStr(nv); err != nil {
 				return false, err
 			}
 
-			c.PrvKey = nv
+			next.PrvKey = nv
 			changed = true
 		}
 	}
 
 	if appID, ok := d.GetOk(keyAppID); ok {
-		if nv := appID.(int); c.AppID != nv {
-			c.AppID = nv
+		if nv := appID.(int); next.AppID != nv {
+			next.AppID = nv
 			changed = true
 		}
 	}
 
 	if irm, ok := d.GetOk(keyExcludeRepositoryMetadata); ok {
-		if nv := irm.(bool); c.ExcludeRepositoryMetadata != nv {
-			c.ExcludeRepositoryMetadata = nv
+		if nv := irm.(bool); next.ExcludeRepositoryMetadata != nv {
+			next.ExcludeRepositoryMetadata = nv
 			changed = true
 		}
 	}
 
+	if changed {
+		*c = next
+	}
+
 	return changed, nil
+}
+
+// validateBaseURLUpdate parses a requested base_url and rejects changing it
+// without supplying prv_key when a private key is already configured.
+func validateBaseURLUpdate(
+	rawBaseURL, currentBaseURL, storedPrvKey string,
+	hasPrvKey bool,
+) (string, error) {
+	nv, err := url.ParseRequestURI(rawBaseURL)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", errUnableToParseBaseURL, err)
+	}
+
+	// The client signs JWTs with the stored key and sends them to the base URL.
+	// Require the key with a new base URL so that a caller who cannot read the
+	// key cannot redirect a valid JWT to a host they control.
+	if currentBaseURL != nv.String() && storedPrvKey != "" && !hasPrvKey {
+		return "", errBaseURLNeedsPrvKey
+	}
+
+	return nv.String(), nil
 }
 
 func validatePrvKeyStr(k string) error {
