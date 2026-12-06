@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
+	"github.com/prometheus/client_golang/prometheus"
 	"gotest.tools/assert"
 	is "gotest.tools/assert/cmp"
 )
@@ -40,6 +41,8 @@ func TestBackend_Revoke(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
+		successes := testRevokeMetricCount(t, "true")
+
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: logical.RevokeOperation,
@@ -52,6 +55,9 @@ func TestBackend_Revoke(t *testing.T) {
 		})
 		assert.NilError(t, err)
 		assert.DeepEqual(t, r, &logical.Response{})
+
+		// The success must be recorded as a success.
+		assert.Assert(t, testRevokeMetricCount(t, "true") > successes)
 	})
 
 	t.Run("FailedClient", func(t *testing.T) {
@@ -126,6 +132,8 @@ func TestBackend_Revoke(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
+		failures := testRevokeMetricCount(t, "false")
+
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: logical.RevokeOperation,
@@ -138,5 +146,37 @@ func TestBackend_Revoke(t *testing.T) {
 		})
 		assert.ErrorContains(t, err, errUnableToRevokeAccessToken.Error())
 		assert.Assert(t, is.Nil(r))
+
+		// The failure must be recorded as a failure.
+		assert.Assert(t, testRevokeMetricCount(t, "false") > failures)
 	})
+}
+
+// testRevokeMetricCount returns the number of revocations recorded for the given
+// success label value.
+func testRevokeMetricCount(t *testing.T, success string) uint64 {
+	t.Helper()
+
+	// Gather from a private registry. Other tests swap the global gatherer.
+	reg := prometheus.NewRegistry()
+	assert.NilError(t, reg.Register(revokeDuration))
+
+	families, err := reg.Gather()
+	assert.NilError(t, err)
+
+	for _, mf := range families {
+		if mf.GetName() != prefixMetrics+"_revocation_request_duration_seconds" {
+			continue
+		}
+
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == labelSuccess && l.GetValue() == success {
+					return m.GetSummary().GetSampleCount()
+				}
+			}
+		}
+	}
+
+	return 0
 }
