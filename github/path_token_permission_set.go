@@ -86,7 +86,11 @@ func (b *backend) pathTokenPermissionSetWrite(
 
 	psName := d.Get("permissionset").(string)
 
-	ps, _ := getPermissionSet(ctx, psName, req.Storage)
+	ps, err := getPermissionSet(ctx, psName, req.Storage)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", errUnableToGetPermissionSet, psName, err)
+	}
+
 	if ps == nil {
 		return logical.ErrorResponse("permission set '%s' does not exist", psName), nil
 	}

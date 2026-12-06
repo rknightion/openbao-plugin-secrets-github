@@ -142,16 +142,16 @@ func (b *backend) pathPermissionSet() *framework.Path {
 		ExistenceCheck: b.pathPermissionSetExistenceCheck,
 		Operations: map[logical.Operation]framework.OperationHandler{
 			logical.DeleteOperation: &framework.PathOperation{
-				Callback: b.pathPermissionSetDelete,
+				Callback: withFieldValidator(b.pathPermissionSetDelete),
 			},
 			logical.ReadOperation: &framework.PathOperation{
-				Callback: b.pathPermissionSetRead,
+				Callback: withFieldValidator(b.pathPermissionSetRead),
 			},
 			logical.CreateOperation: &framework.PathOperation{
-				Callback: b.pathPermissionSetCreateUpdate,
+				Callback: withFieldValidator(b.pathPermissionSetCreateUpdate),
 			},
 			logical.UpdateOperation: &framework.PathOperation{
-				Callback: b.pathPermissionSetCreateUpdate,
+				Callback: withFieldValidator(b.pathPermissionSetCreateUpdate),
 			},
 		},
 		HelpSynopsis:    pathPermissionSetHelpSyn,
@@ -206,15 +206,15 @@ func (b *backend) pathPermissionSetDelete(
 	nameRaw := d.Get("name")
 	psName := nameRaw.(string)
 
+	b.permissionsetLock.Lock()
+	defer b.permissionsetLock.Unlock()
+
 	_, err := getPermissionSet(ctx, psName, req.Storage)
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", errUnableToGetPermissionSet, psName, err)
 	}
 
-	b.permissionsetLock.Lock()
-	defer b.permissionsetLock.Unlock()
-
-	if err = req.Storage.Delete(ctx, fmt.Sprintf("permissionset/%s", nameRaw)); err != nil {
+	if err = req.Storage.Delete(ctx, fmt.Sprintf("permissionset/%s", psName)); err != nil {
 		return nil, err
 	}
 
@@ -226,6 +226,9 @@ func (b *backend) pathPermissionSetCreateUpdate(
 ) (*logical.Response, error) {
 	nameRaw := d.Get("name")
 	name := nameRaw.(string)
+
+	b.permissionsetLock.Lock()
+	defer b.permissionsetLock.Unlock()
 
 	ps, err := getPermissionSet(ctx, name, req.Storage)
 	if err != nil {
