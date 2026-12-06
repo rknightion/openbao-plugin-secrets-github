@@ -86,6 +86,7 @@ func NewClient(config *Config) (*Client, error) {
 
 	// Create an GitHub App installation authenticated clone of transport.
 	installationsTransport := transport.Clone()
+
 	authenticatedTransport, err := ghinstallation.NewAppsTransport(
 		installationsTransport,
 		int64(config.AppID),
@@ -144,20 +145,30 @@ func (c *Client) CloseIdleConnections() {
 
 	if c.installationsClient != nil {
 		c.installationsClient.CloseIdleConnections()
-
-		if appTr, ok := c.installationsClient.Transport.(*ghinstallation.AppsTransport); ok {
-			if inner, innerOK := appTr.Client.(*http.Client); innerOK {
-				if inner != nil {
-					inner.CloseIdleConnections()
-				}
-			} else if closer, closerOK := appTr.Client.(interface{ CloseIdleConnections() }); closerOK && closer != nil {
-				closer.CloseIdleConnections()
-			}
-		}
+		closeAppsTransportClient(c.installationsClient.Transport)
 	}
 
 	if c.installationsTransport != nil {
 		c.installationsTransport.CloseIdleConnections()
+	}
+}
+
+func closeAppsTransportClient(tr http.RoundTripper) {
+	appTr, ok := tr.(*ghinstallation.AppsTransport)
+	if !ok || appTr == nil {
+		return
+	}
+
+	if inner, innerOK := appTr.Client.(*http.Client); innerOK {
+		if inner != nil {
+			inner.CloseIdleConnections()
+		}
+
+		return
+	}
+
+	if closer, closerOK := appTr.Client.(interface{ CloseIdleConnections() }); closerOK && closer != nil {
+		closer.CloseIdleConnections()
 	}
 }
 
