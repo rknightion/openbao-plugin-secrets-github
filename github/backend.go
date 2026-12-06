@@ -71,6 +71,7 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 			// NOTE: Unfortunately GitHub has no mechanism for renewing tokens.
 			// Renew:
 		}},
+		Clean:          b.clean,
 		Invalidate:     b.Invalidate,
 		RunningVersion: projectVersion,
 	}
@@ -89,14 +90,27 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 	return b, nil
 }
 
+// clean releases backend resources when the plugin is unloaded.
+func (b *backend) clean(_ context.Context) {
+	b.resetClient()
+}
+
 // Invalidate resets the plugin. It is called when a key is updated via
 // replication.
 func (b *backend) Invalidate(_ context.Context, key string) {
 	if key == pathPatternConfig {
 		// Configuration has changed so reset the client.
-		b.clientLock.Lock()
+		b.resetClient()
+	}
+}
+
+func (b *backend) resetClient() {
+	b.clientLock.Lock()
+	defer b.clientLock.Unlock()
+
+	if b.client != nil {
+		b.client.CloseIdleConnections()
 		b.client = nil
-		b.clientLock.Unlock()
 	}
 }
 
