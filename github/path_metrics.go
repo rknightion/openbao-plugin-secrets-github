@@ -65,6 +65,7 @@ func init() {
 		version.NewCollector(prefixMetrics),
 		collectors.NewBuildInfoCollector(),
 		requestDuration,
+		installationsDuration,
 		revokeDuration,
 	)
 }
