@@ -356,6 +356,125 @@ func testBackendPathPermissionSetList(t *testing.T, op logical.Operation) {
 		})
 		assert.Assert(t, err != nil)
 	})
+	t.Run("FieldValidation", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      "permissionsets/",
+			Data: map[string]any{
+				"nonexistent": true,
+			},
+		})
+		assert.Assert(t, is.Nil(resp))
+		assert.ErrorContains(t, err, errUnknownField.Error())
+
+		var codedErr logical.HTTPCodedError
+		assert.Assert(t, errors.As(err, &codedErr))
+		assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+	})
+	t.Run("Pagination", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name    string
+			data    map[string]any
+			expKeys []string
+		}{
+			{
+				name:    "DefaultFullListNilData",
+				data:    nil,
+				expKeys: []string{"alpha", "bravo", "charlie", "delta"},
+			},
+			{
+				name:    "DefaultFullListEmptyData",
+				data:    map[string]any{},
+				expKeys: []string{"alpha", "bravo", "charlie", "delta"},
+			},
+			{
+				name:    "ZeroLimitReturnsAll",
+				data:    map[string]any{"limit": 0},
+				expKeys: []string{"alpha", "bravo", "charlie", "delta"},
+			},
+			{
+				name:    "NegativeLimitReturnsAll",
+				data:    map[string]any{"limit": -1},
+				expKeys: []string{"alpha", "bravo", "charlie", "delta"},
+			},
+			{
+				name:    "AfterOnly",
+				data:    map[string]any{"after": "bravo"},
+				expKeys: []string{"charlie", "delta"},
+			},
+			{
+				name:    "AfterNonExistentKey",
+				data:    map[string]any{"after": "b"},
+				expKeys: []string{"bravo", "charlie", "delta"},
+			},
+			{
+				name:    "AfterPastLastKey",
+				data:    map[string]any{"after": "delta"},
+				expKeys: nil,
+			},
+			{
+				name:    "LimitOnly",
+				data:    map[string]any{"limit": 2},
+				expKeys: []string{"alpha", "bravo"},
+			},
+			{
+				name:    "AfterAndLimit",
+				data:    map[string]any{"after": "alpha", "limit": 2},
+				expKeys: []string{"bravo", "charlie"},
+			},
+			{
+				name:    "AfterAndLimitQueryString",
+				data:    map[string]any{"after": "bravo", "limit": "1"},
+				expKeys: []string{"charlie"},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				b, storage := testBackend(t)
+
+				for _, name := range []string{"delta", "alpha", "charlie", "bravo"} {
+					_, err := b.HandleRequest(context.Background(), &logical.Request{
+						Storage:   storage,
+						Operation: logical.CreateOperation,
+						Path:      "permissionset/" + name,
+						Data: map[string]any{
+							keyInstallationID: testInsID1,
+							keyPerms:          testPerms,
+						},
+					})
+					assert.NilError(t, err)
+				}
+
+				resp, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: op,
+					Path:      "permissionsets/",
+					Data:      tc.data,
+				})
+				assert.NilError(t, err)
+				assert.Assert(t, resp != nil)
+				assert.Equal(t, len(resp.Warnings), 0)
+
+				var gotKeys []string
+				if rawKeys, ok := resp.Data["keys"]; ok {
+					var typed bool
+					gotKeys, typed = rawKeys.([]string)
+					assert.Assert(t, typed)
+				}
+				assert.DeepEqual(t, gotKeys, tc.expKeys)
+			})
+		}
+	})
 }
 
 func TestBackend_PermissionSet(t *testing.T) {
