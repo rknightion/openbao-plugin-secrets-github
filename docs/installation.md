@@ -72,6 +72,12 @@ When `image` is pinned by OCI manifest digest (`@sha256:<digest>`), `sha256sum` 
 you can still set it as defence-in-depth to revalidate the extracted binary on disk before
 execution, but it is required only when using an unpinned tag.
 
+On ARM64 hosts, OpenBao 2.7.x cannot resolve the image index of `v0.1.7` and earlier releases
+(`no child with platform linux/arm64/v8 in index`), because those indexes list `linux/arm64`
+without the `v8` variant. For those releases, pin the digest of the `linux/arm64` platform
+manifest, which `docker buildx imagetools inspect <image>` lists, instead of the index digest.
+Later releases publish the variant, so the index digest works on ARM64.
+
 `plugin_directory` must be writable by the OpenBao process. If OpenBao runs with a read-only root
 filesystem, mount a writable volume at that path.
 
