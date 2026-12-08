@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
@@ -15,26 +16,8 @@ import (
 func (b *backend) Revoke(
 	ctx context.Context, req *logical.Request, d *framework.FieldData,
 ) (resp *logical.Response, retErr error) {
-	client, done, err := b.Client(ctx, req.Storage)
-	if err != nil {
-		return nil, err
-	}
-
-	defer done()
-
-	// Safely parse the token from interface type.
-	var token string
-	{
-		var tokenIface any
-
-		if tokenIface, _, err = d.GetOkErr("token"); err != nil {
-			return nil, err
-		}
-
-		token = tokenIface.(string)
-	}
-
-	// Instrument and log the token API call, recording status and duration.
+	// Instrument and log every revocation attempt, including client setup and
+	// token extraction failures.
 	defer func(begin time.Time) {
 		duration := time.Since(begin)
 		b.Logger().Debug("attempted to revoke an installation token",
@@ -46,5 +29,49 @@ func (b *backend) Revoke(
 		}).Observe(duration.Seconds())
 	}(time.Now())
 
+	client, done, err := b.Client(ctx, req.Storage)
+	if err != nil {
+		return nil, err
+	}
+
+	defer done()
+
+	token, err := extractRevokeToken(req, d)
+	if err != nil {
+		return nil, err
+	}
+
 	return client.RevokeToken(ctx, token)
+}
+
+func extractRevokeToken(req *logical.Request, d *framework.FieldData) (string, error) {
+	if req != nil && req.Secret != nil {
+		if raw, exists := req.Secret.InternalData["token"]; exists {
+			return nonEmptyTokenString(raw)
+		}
+	}
+
+	if d == nil {
+		return "", errMissingRevokeToken
+	}
+
+	tokenIface, ok, err := d.GetOkErr("token")
+	if err != nil {
+		return "", err
+	}
+
+	if !ok {
+		return "", errMissingRevokeToken
+	}
+
+	return nonEmptyTokenString(tokenIface)
+}
+
+func nonEmptyTokenString(raw any) (string, error) {
+	token, ok := raw.(string)
+	if !ok || strings.TrimSpace(token) == "" {
+		return "", errMissingRevokeToken
+	}
+
+	return token, nil
 }

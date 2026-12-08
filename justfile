@@ -69,6 +69,98 @@ test filter="":
     go build ./...
     go test -race -coverprofile=coverage.out {{ if filter == "" { "./..." } else { "-run " + quote(filter) + " ./..." } }}
 
+# run integration tests against a real local OpenBao server with zero silent skips
+[group('check')]
+[script('bash')]
+test-integration:
+    set -euo pipefail
+    command -v bao >/dev/null || { echo "error: bao binary not found on PATH" >&2; exit 1; }
+    tmpdir="$(mktemp -d)"
+    bao_pid=""
+    cleanup() {
+      if [[ -n "$bao_pid" ]]; then
+        kill "$bao_pid" 2>/dev/null || true
+        wait "$bao_pid" 2>/dev/null || true
+      fi
+      rm -rf "$tmpdir"
+    }
+    trap cleanup EXIT
+
+    mkdir -p "$tmpdir/plugins"
+    plugin_bin="$tmpdir/plugins/openbao-plugin-secrets-github"
+    go build -o "$plugin_bin" .
+
+    if command -v sha256sum >/dev/null; then
+      sha="$(sha256sum "$plugin_bin" | awk '{print $1}')"
+    else
+      sha="$(shasum -a 256 "$plugin_bin" | awk '{print $1}')"
+    fi
+
+    # Find a free consecutive port pair on 127.0.0.1 (bao -dev binds port and port+1).
+    port="$(python3 -c '
+    import socket
+    for _ in range(50):
+        s1 = socket.socket()
+        s1.bind(("127.0.0.1", 0))
+        p = s1.getsockname()[1]
+        s2 = socket.socket()
+        try:
+            s2.bind(("127.0.0.1", p + 1))
+            s2.close()
+            s1.close()
+            print(p)
+            raise SystemExit(0)
+        except OSError:
+            s2.close()
+            s1.close()
+    raise SystemExit(1)
+    ')"
+
+    bao server -dev \
+      -dev-root-token-id=root \
+      -dev-listen-address="127.0.0.1:${port}" \
+      -dev-plugin-dir="$tmpdir/plugins" >"$tmpdir/bao.log" 2>&1 &
+    bao_pid=$!
+
+    export VAULT_ADDR="http://127.0.0.1:${port}"
+    export VAULT_TOKEN="root"
+    export BAO_ADDR="$VAULT_ADDR"
+    export BAO_TOKEN="$VAULT_TOKEN"
+
+    ready=0
+    for _ in $(seq 1 150); do
+      if ! kill -0 "$bao_pid" 2>/dev/null; then
+        echo "error: bao server exited unexpectedly" >&2
+        cat "$tmpdir/bao.log" >&2
+        exit 1
+      fi
+      if curl -sf "${VAULT_ADDR}/v1/sys/health" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [[ "$ready" -ne 1 ]]; then
+      echo "error: timed out waiting for bao server readiness" >&2
+      cat "$tmpdir/bao.log" >&2
+      exit 1
+    fi
+
+    bao plugin register -sha256="$sha" secret openbao-plugin-secrets-github
+    bao secrets enable -path=github openbao-plugin-secrets-github
+
+    if ! go test -tags integration -count=1 -v -run TestIntegration ./github 2>&1 | tee "$tmpdir/test.log"; then
+      echo "=== bao server log ===" >&2
+      cat "$tmpdir/bao.log" >&2
+      exit 1
+    fi
+
+    if grep -q -- '--- SKIP:' "$tmpdir/test.log"; then
+      echo "error: integration test suite skipped one or more subtests" >&2
+      grep -- '--- SKIP:' "$tmpdir/test.log" >&2
+      exit 1
+    fi
+
 # run the full local pull-request gate
 [group('check')]
 check: fmt-check lint verify-no-vault-sdk audit test

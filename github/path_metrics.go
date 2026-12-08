@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -68,6 +70,24 @@ func init() {
 		installationsDuration,
 		revokeDuration,
 	)
+}
+
+// observeTokenRequest records token mint latency using strictly bounded boolean
+// labels so caller-supplied identifiers never create unbounded series or leak
+// on the unauthenticated /metrics endpoint.
+func observeTokenRequest(
+	success, hasInstallationID, hasOrgName bool,
+	constraints tokenConstraints,
+	duration time.Duration,
+) {
+	requestDuration.With(prometheus.Labels{
+		labelSuccess:      strconv.FormatBool(success),
+		keyOrgName:        strconv.FormatBool(hasOrgName),
+		keyInstallationID: strconv.FormatBool(hasInstallationID),
+		keyPerms:          strconv.FormatBool(len(constraints.Permissions) > 0),
+		keyRepoIDs:        strconv.FormatBool(len(constraints.RepositoryIDs) > 0),
+		keyRepos:          strconv.FormatBool(len(constraints.Repositories) > 0),
+	}).Observe(duration.Seconds())
 }
 
 func (b *backend) pathMetrics() *framework.Path {

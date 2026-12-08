@@ -14,7 +14,7 @@ upstream for scrape-config compatibility).
 
 | Metric | Type | Labels | Description |
 |---|---|---|---|
-| `vault_github_token_request_duration_seconds` | summary | `success`, `installation_id`, `org_name`, `permissions`, `repository_ids`, `repositories` | Duration of `github/token` and `github/token/:permissionset` requests. The label values for `permissions`/`repository_ids`/`repositories` are booleans (`true`/`false`) indicating whether that constraint was present on the request, not their content. |
+| `vault_github_token_request_duration_seconds` | summary | `success`, `installation_id`, `org_name`, `permissions`, `repository_ids`, `repositories` | Duration of `github/token` and `github/token/:permissionset` requests. Every label value is a boolean (`true`/`false`) indicating whether that parameter or constraint was present on the request, never raw installation IDs, organization names, or constraint contents, keeping metric cardinality bounded and preventing identifier leakage on the unauthenticated `/metrics` endpoint. |
 | `vault_github_token_installations_duration_seconds` | summary | `success` | Duration of `github/installations` requests. |
 | `vault_github_token_revocation_request_duration_seconds` | summary | `success` | Duration of token revocation calls to GitHub. |
 | `vault_github_token_build_info` | gauge (constant `1`) | `version`, and other standard build-info labels | Identifies the running plugin build. |
