@@ -41,6 +41,42 @@ jobs:
       - run: just setup
       - run: just check
 
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
+        with:
+          just-version: '1.59.0'
+      - name: Install pinned OpenBao binary
+        env:
+          BAO_VERSION: '2.7.3'
+          BAO_SHA256: '131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd'
+        run: |
+          set -euo pipefail
+          archive="${RUNNER_TEMP}/openbao_${BAO_VERSION}_linux_amd64.tar.gz"
+          bin_dir="${RUNNER_TEMP}/openbao-bin"
+          mkdir -p "$bin_dir"
+          curl -fsSL \
+            "https://github.com/openbao/openbao/releases/download/v${BAO_VERSION}/openbao_${BAO_VERSION}_linux_amd64.tar.gz" \
+            -o "$archive"
+          printf '%s  %s\n' "$BAO_SHA256" "$archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$bin_dir" bao
+          chmod 0755 "${bin_dir}/bao"
+          printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+          "${bin_dir}/bao" version
+      - name: Run OpenBao integration tests
+        run: just test-integration </dev/null
+
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -79,7 +115,7 @@ jobs:
 
   ci-success:
     if: always()
-    needs: [test, image, privacy-sweep, zizmor]
+    needs: [test, integration, image, privacy-sweep, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -90,7 +126,7 @@ jobs:
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          if printf '%s' "$NEEDS" | grep -q '"result": *"failure"\|"result": *"cancelled"'; then
+          if grep -q '"result": *"failure"\|"result": *"cancelled"' <<<"$NEEDS"; then
             echo "::error::a required job failed"
             exit 1
           fi
@@ -130,11 +166,13 @@ jobs:
       - name: Fail if a pull request check did not run
         if: ${{ always() && github.event_name == 'pull_request' }}
         env:
+          TEST: ${{ needs.test.result }}
+          INTEGRATION: ${{ needs.integration.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           BACKLOG_FREEZE: ${{ steps.backlog-freeze.outcome }}
           ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if [[ "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" || "$ZIZMOR" != "success" ]]; then
-            echo "privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
+          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" || "$ZIZMOR" != "success" ]]; then
+            echo "test: ${TEST}, integration: ${INTEGRATION}, privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
             exit 1
           fi

@@ -21,6 +21,9 @@ import (
 const (
 	errBody                           = Error("error body")
 	errClientConfigNil                = Error("client configuration was nil")
+	errExpiredAccessToken             = Error("access token expires_at is not in the future")
+	errInvalidTokenExpiry             = Error("access token response missing valid expires_at")
+	errMissingRevokeToken             = Error("missing access token to revoke")
 	errMissingTokenReq                = Error("missing access token request")
 	errParsingBaseURL                 = Error("parsing base URL")
 	errUnableToBuildAccessTokenReq    = Error("unable to build access token request")
@@ -32,6 +35,11 @@ const (
 	errUnableToGetInstallations       = Error("unable to get installations")
 	errUnableToRevokeAccessToken      = Error("unable to revoke access token")
 	errAppNotInstalled                = Error("app not installed in GitHub organization")
+)
+
+const (
+	maxResponseBodyBytes  = 1 << 20
+	bestEffortRevokeLimit = 5 * time.Second
 )
 
 // Client encapsulates an HTTP client for talking to the configured GitHub App.
@@ -267,7 +275,7 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	if statusCode(res.StatusCode).Unsuccessful() {
 		var bodyBytes []byte
 
-		if bodyBytes, err = io.ReadAll(res.Body); err != nil {
+		if bodyBytes, err = io.ReadAll(io.LimitReader(res.Body, maxResponseBodyBytes)); err != nil {
 			return nil, fmt.Errorf("%s: %w", errUnableToCreateAccessToken, err)
 		}
 
@@ -281,15 +289,27 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 		return nil, fmt.Errorf("%w: %v", errUnableToDecodeAccessTokenRes, err)
 	}
 
+	tokenStr, ok := resData["token"].(string)
+	if !ok || strings.TrimSpace(tokenStr) == "" {
+		return nil, fmt.Errorf("%w: missing token in response", errUnableToDecodeAccessTokenRes)
+	}
+
+	ttl, err := parseTokenTTL(resData["expires_at"])
+	if err != nil {
+		c.revokeBestEffort(ctx, tokenStr)
+
+		return nil, err
+	}
+
 	// If excluding repository metadata, reduce memory consumption by trimming
 	// it to a simple list of repository names.
 	if c.ExcludeRepositoryMetadata {
-		if repos, ok := resData["repositories"].([]any); ok {
+		if repos, hasRepos := resData["repositories"].([]any); hasRepos {
 			resData["repositories"] = trimRepositoryMetadata(repos)
 		}
 	}
 
-	if hashedToken, ok := hashedTokenFromValue(resData["token"]); ok {
+	if hashedToken, hasHash := hashedTokenFromValue(tokenStr); hasHash {
 		resData["hashed_token"] = hashedToken
 	}
 
@@ -301,26 +321,60 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 		tokRes.Data["org_name"] = tokReq.OrgName
 	}
 
-	// As per the issue request in https://git.io/JUhRk, return a Vault "lease"
-	// aligned to the GitHub token's `expires_at` field.
-	if expiresAt, ok := resData["expires_at"]; ok {
-		var expiresAtStr string
-
-		if expiresAtStr, ok = expiresAt.(string); ok {
-			var expiresAtTime time.Time
-
-			if expiresAtTime, err = time.Parse(time.RFC3339, expiresAtStr); err == nil {
-				tokRes.Secret = &logical.Secret{
-					InternalData: map[string]any{"secret_type": backendSecretType},
-					LeaseOptions: logical.LeaseOptions{
-						TTL: time.Until(expiresAtTime),
-					},
-				}
-			}
-		}
+	// Attach a non-renewable lease aligned to GitHub's `expires_at` field and
+	// persist the token in Secret.InternalData so revocation does not depend on
+	// client response data alone.
+	tokRes.Secret = &logical.Secret{
+		InternalData: map[string]any{
+			"secret_type": backendSecretType,
+			"token":       tokenStr,
+		},
+		LeaseOptions: logical.LeaseOptions{
+			TTL:       ttl,
+			MaxTTL:    ttl,
+			Renewable: false,
+		},
 	}
 
 	return tokRes, nil
+}
+
+func parseTokenTTL(rawExpiresAt any) (time.Duration, error) {
+	expiresAtStr, ok := rawExpiresAt.(string)
+	if !ok || strings.TrimSpace(expiresAtStr) == "" {
+		return 0, errInvalidTokenExpiry
+	}
+
+	expiresAtTime, err := time.Parse(time.RFC3339, expiresAtStr)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", errInvalidTokenExpiry, err)
+	}
+
+	ttl := time.Until(expiresAtTime)
+	if ttl <= 0 {
+		return 0, errExpiredAccessToken
+	}
+
+	// OpenBao rounds lease durations to whole seconds and substitutes the mount's
+	// default TTL (32 days) when TTL is <= 0. Clamp sub-second positive lifetimes
+	// up to one second so a valid short-lived token never falls back to the mount
+	// default.
+	if ttl < time.Second {
+		ttl = time.Second
+	}
+
+	return ttl, nil
+}
+
+func (c *Client) revokeBestEffort(ctx context.Context, token string) {
+	if c == nil || c.revocationURL == nil || c.revocationClient == nil {
+		return
+	}
+
+	revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bestEffortRevokeLimit)
+	defer cancel()
+
+	_, _ = c.RevokeToken(revokeCtx, token)
 }
 
 func trimRepositoryMetadata(repos []any) []any {
@@ -483,6 +537,10 @@ type (
 // GitHub's APIs. If there are any failures on the wire or parsing request
 // and response object, an error is returned.
 func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Response, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, errMissingRevokeToken
+	}
+
 	// Build the revocation request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.revocationURL.String(), nil)
 	if err != nil {
@@ -503,7 +561,7 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 	if !statusCode(res.StatusCode).Revoked() {
 		var bodyBytes []byte
 
-		if bodyBytes, err = io.ReadAll(res.Body); err != nil {
+		if bodyBytes, err = io.ReadAll(io.LimitReader(res.Body, maxResponseBodyBytes)); err != nil {
 			return nil, fmt.Errorf("%s: %w", errUnableToRevokeAccessToken, err)
 		}
 
@@ -511,6 +569,10 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 
 		return nil, fmt.Errorf("%s: %w", errUnableToRevokeAccessToken, bodyErr)
 	}
+
+	// Drain small response bodies (such as GitHub's 401 JSON body) so the HTTP
+	// transport can reuse the underlying connection.
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxResponseBodyBytes))
 
 	return &logical.Response{}, nil
 }

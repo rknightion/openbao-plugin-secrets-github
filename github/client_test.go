@@ -521,12 +521,14 @@ func TestClient_RevokeToken(t *testing.T) {
 		{
 			// All RevokeToken() requests should be part of an existing RPC
 			// against the configured Vault path.
-			name: "NilContext",
-			err:  errUnableToBuildAccessTokenRevReq,
+			name:  "NilContext",
+			token: testToken,
+			err:   errUnableToBuildAccessTokenRevReq,
 		},
 		{
-			name: "ErrorInError",
-			ctx:  context.Background(),
+			name:  "ErrorInError",
+			token: testToken,
+			ctx:   context.Background(),
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 				w.Header().Set("Content-Length", "1")
@@ -535,8 +537,9 @@ func TestClient_RevokeToken(t *testing.T) {
 			err: errUnableToRevokeAccessToken,
 		},
 		{
-			name: "401Response",
-			ctx:  context.Background(),
+			name:  "401Response",
+			token: testToken,
+			ctx:   context.Background(),
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 				// 401 is the most likely GitHub API 4xx response when trying to revoke and it
@@ -547,8 +550,9 @@ func TestClient_RevokeToken(t *testing.T) {
 			res: &logical.Response{},
 		},
 		{
-			name: "403Response",
-			ctx:  context.Background(),
+			name:  "403Response",
+			token: testToken,
+			ctx:   context.Background(),
 			handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 				w.WriteHeader(http.StatusForbidden)
@@ -557,6 +561,7 @@ func TestClient_RevokeToken(t *testing.T) {
 		},
 		{
 			name:                "FailedRoundTrip",
+			token:               testToken,
 			ctx:                 context.Background(),
 			revocationTransport: &doomedRoundTrip{errors.New("failed RT")},
 			err:                 errors.New("failed RT"),
@@ -1399,4 +1404,226 @@ func TestClient_CloseIdleConnections(t *testing.T) {
 
 		ts.waitForClosed(t, 2)
 	})
+}
+
+func TestClient_Token_LeaseLifecycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ValidFutureExpirySetsBoundedLeaseAndInternalToken", func(t *testing.T) {
+		t.Parallel()
+
+		expiresAt := time.Now().Add(15 * time.Minute).UTC().Format(time.RFC3339)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := json.Marshal(map[string]any{
+				"token":      testToken,
+				"expires_at": expiresAt,
+			})
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		}))
+		defer ts.Close()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: ts.URL,
+		})
+		assert.NilError(t, err)
+
+		res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+		assert.Assert(t, res != nil)
+		assert.Assert(t, res.Secret != nil)
+		assert.NilError(t, res.Secret.Validate())
+		assert.Assert(t, res.Secret.TTL > 14*time.Minute && res.Secret.TTL <= 15*time.Minute)
+		assert.Equal(t, res.Secret.MaxTTL, res.Secret.TTL)
+		assert.Assert(t, !res.Secret.Renewable)
+		assert.Equal(t, res.Secret.InternalData["secret_type"], backendSecretType)
+		assert.Equal(t, res.Secret.InternalData["token"], testToken)
+	})
+
+	t.Run("SubSecondPositiveExpiryClampedToOneSecond", func(t *testing.T) {
+		t.Parallel()
+
+		expiresAt := time.Now().Add(400 * time.Millisecond).UTC().Format(time.RFC3339Nano)
+
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			body, _ := json.Marshal(map[string]any{
+				"token":      testToken,
+				"expires_at": expiresAt,
+			})
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write(body)
+		}))
+		defer ts.Close()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: ts.URL,
+		})
+		assert.NilError(t, err)
+
+		res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+		assert.Assert(t, res != nil)
+		assert.Assert(t, res.Secret != nil)
+		assert.NilError(t, res.Secret.Validate())
+		assert.Equal(t, res.Secret.TTL, time.Second)
+		assert.Equal(t, res.Secret.MaxTTL, time.Second)
+		assert.Assert(t, !res.Secret.Renewable)
+	})
+
+	invalidCases := []struct {
+		name           string
+		payload        map[string]any
+		wantErrSub     string
+		wantRevokeCall bool
+	}{
+		{
+			name: "PastExpiryRejectedAndRevoked",
+			payload: map[string]any{
+				"token":      testToken,
+				"expires_at": time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+			},
+			wantErrSub:     "expires_at",
+			wantRevokeCall: true,
+		},
+		{
+			name: "ZeroExpiryRejectedAndRevoked",
+			payload: map[string]any{
+				"token":      testToken,
+				"expires_at": time.Now().UTC().Format(time.RFC3339),
+			},
+			wantErrSub:     "expires_at",
+			wantRevokeCall: true,
+		},
+		{
+			name: "MissingExpiryRejectedAndRevoked",
+			payload: map[string]any{
+				"token": testToken,
+			},
+			wantErrSub:     "expires_at",
+			wantRevokeCall: true,
+		},
+		{
+			name: "MalformedExpiryRejectedAndRevoked",
+			payload: map[string]any{
+				"token":      testToken,
+				"expires_at": "not-a-timestamp",
+			},
+			wantErrSub:     "expires_at",
+			wantRevokeCall: true,
+		},
+		{
+			name: "NonStringExpiryRejectedAndRevoked",
+			payload: map[string]any{
+				"token":      testToken,
+				"expires_at": 1234567890,
+			},
+			wantErrSub:     "expires_at",
+			wantRevokeCall: true,
+		},
+		{
+			name: "MissingTokenRejected",
+			payload: map[string]any{
+				"expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+			},
+			wantErrSub:     errUnableToDecodeAccessTokenRes.Error(),
+			wantRevokeCall: false,
+		},
+		{
+			name: "EmptyTokenRejected",
+			payload: map[string]any{
+				"token":      "   ",
+				"expires_at": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+			},
+			wantErrSub:     errUnableToDecodeAccessTokenRes.Error(),
+			wantRevokeCall: false,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				revokeCalls atomic.Int32
+				revokeAuth  atomic.Value
+			)
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete && r.URL.Path == "/installation/token" {
+					revokeCalls.Add(1)
+					revokeAuth.Store(r.Header.Get("Authorization"))
+					w.WriteHeader(http.StatusNoContent)
+
+					return
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				body, _ := json.Marshal(tc.payload)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write(body)
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: ts.URL,
+			})
+			assert.NilError(t, err)
+
+			res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+			assert.Assert(t, is.Nil(res))
+			assert.ErrorContains(t, err, tc.wantErrSub)
+
+			if tc.wantRevokeCall {
+				assert.Equal(t, revokeCalls.Load(), int32(1))
+				assert.Equal(t, revokeAuth.Load(), fmt.Sprintf("Bearer %s", testToken))
+			} else {
+				assert.Equal(t, revokeCalls.Load(), int32(0))
+			}
+		})
+	}
+}
+
+func TestClient_RevokeToken_RejectsEmptyToken(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "Empty", token: ""},
+		{name: "Whitespace", token: "   "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var requests atomic.Int32
+
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: ts.URL,
+			})
+			assert.NilError(t, err)
+
+			res, err := client.RevokeToken(context.Background(), tc.token)
+			assert.Assert(t, is.Nil(res))
+			assert.Assert(t, err != nil)
+			assert.Equal(t, requests.Load(), int32(0))
+		})
+	}
 }

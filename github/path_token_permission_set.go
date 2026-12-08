@@ -3,12 +3,10 @@ package github
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 // pathPatternToken is the string used to define the base path of the token
@@ -96,10 +94,11 @@ func (b *backend) pathTokenPermissionSetWrite(
 	}
 
 	opts := ps.TokenRequest
+	hasInstallationID := opts.InstallationID != 0
+	hasOrgName := opts.OrgName != ""
 
 	// Instrument and log the token API call, recording status, duration and
-	// whether any constraints (permissions, repositories, repository IDs) were
-	// requested.
+	// whether any parameters or constraints were requested.
 	defer func(begin time.Time) {
 		duration := time.Since(begin)
 		b.Logger().Debug("attempted to create a new installation token",
@@ -111,14 +110,13 @@ func (b *backend) pathTokenPermissionSetWrite(
 			"repository_ids", fmt.Sprint(opts.RepositoryIDs),
 			"repositories", fmt.Sprint(opts.Repositories),
 		)
-		requestDuration.With(prometheus.Labels{
-			labelSuccess:      strconv.FormatBool(err == nil),
-			keyOrgName:        opts.OrgName,
-			keyInstallationID: fmt.Sprint(opts.InstallationID),
-			keyPerms:          strconv.FormatBool(len(opts.Permissions) > 0),
-			keyRepoIDs:        strconv.FormatBool(len(opts.RepositoryIDs) > 0),
-			keyRepos:          strconv.FormatBool(len(opts.Repositories) > 0),
-		}).Observe(duration.Seconds())
+		observeTokenRequest(
+			err == nil && (res == nil || !res.IsError()),
+			hasInstallationID,
+			hasOrgName,
+			opts.tokenConstraints,
+			duration,
+		)
 	}(time.Now())
 
 	// Perform the token request.

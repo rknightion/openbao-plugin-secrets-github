@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -15,14 +16,22 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gotest.tools/assert"
 
 	is "gotest.tools/assert/cmp"
 )
 
-// The number of requests to make to Vault during race testing.
-const racynessRequests = 1000
+const (
+	// The number of requests to make to Vault during race testing.
+	racynessRequests = 1000
+
+	testInsIDShortTTL = 5018498
+	testInsIDExpired  = 5018499
+	testTokenShortTTL = "ghs_shortlived000000000000000000000001"
+	testTokenExpired  = "ghs_expired000000000000000000000000002"
+)
 
 var (
 	debug = os.Getenv("DEBUG") == "true"
@@ -50,6 +59,33 @@ func TestIntegration(t *testing.T) {
 	// NOTE: the subtests are run sequentially as they depend on state.
 	t.Parallel()
 
+	var (
+		revokedMu     sync.Mutex
+		revokedTokens []string
+	)
+
+	recordRevoked := func(authHeader string) {
+		revokedMu.Lock()
+		defer revokedMu.Unlock()
+
+		revokedTokens = append(revokedTokens, authHeader)
+	}
+
+	hasRevokedToken := func(token string) bool {
+		want := fmt.Sprintf("Bearer %s", token)
+
+		revokedMu.Lock()
+		defer revokedMu.Unlock()
+
+		for _, got := range revokedTokens {
+			if got == want {
+				return true
+			}
+		}
+
+		return false
+	}
+
 	if baseURL == "" {
 		// Take control of the upstream GitHub API by stubbing it.
 		githubAPIStubbed = true
@@ -59,11 +95,19 @@ func TestIntegration(t *testing.T) {
 				t.Helper()
 
 				// Always ensure auth details are being passed to GitHub.
-				assert.Assert(t, r.Header.Get("Authorization") != "")
+				authHeader := r.Header.Get("Authorization")
+				if authHeader == "" {
+					t.Errorf("missing Authorization header on %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusUnauthorized)
+
+					return
+				}
 
 				// Handle revocation requests.
-				if r.URL.Path == "/installation/token" {
+				if r.Method == http.MethodDelete && r.URL.Path == "/installation/token" {
+					recordRevoked(authHeader)
 					w.WriteHeader(http.StatusNoContent)
+
 					return
 				}
 
@@ -79,7 +123,33 @@ func TestIntegration(t *testing.T) {
 						},
 					})
 					w.WriteHeader(http.StatusOK)
-					w.Write(body)
+					_, _ = w.Write(body)
+
+					return
+				}
+
+				// Special installation IDs for lease expiry integration checks.
+				if r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsIDShortTTL) {
+					resBody, _ := json.Marshal(map[string]any{
+						"token":      testTokenShortTTL,
+						"expires_at": time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339),
+					})
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write(resBody)
+
+					return
+				}
+
+				if r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsIDExpired) {
+					resBody, _ := json.Marshal(map[string]any{
+						"token":      testTokenExpired,
+						"expires_at": time.Now().Add(-5 * time.Minute).UTC().Format(time.RFC3339),
+					})
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write(resBody)
+
 					return
 				}
 
@@ -88,7 +158,13 @@ func TestIntegration(t *testing.T) {
 				// If there's body content then the request has been constrained
 				// by repository IDs and permissions.
 				var reqBody map[string]any
-				assert.NilError(t, json.NewDecoder(r.Body).Decode(&reqBody))
+				if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+					t.Errorf("failed to decode request body: %v", err)
+					w.WriteHeader(http.StatusBadRequest)
+
+					return
+				}
+
 				_, reqHasPerms := reqBody[keyPerms]
 				_, reqHasRepoIDs := reqBody[keyRepoIDs]
 				_, reqHasRepos := reqBody[keyRepos]
@@ -96,11 +172,19 @@ func TestIntegration(t *testing.T) {
 				if retPermsRepos {
 					// Ensure GitHub would have received the constraints sent.
 					reqPerms := reqBody[keyPerms].(map[string]any)
-					assert.Equal(t, len(reqPerms), len(testPerms))
+					if len(reqPerms) != len(testPerms) {
+						t.Errorf("unexpected perms length: got %d, want %d", len(reqPerms), len(testPerms))
+					}
+
 					reqRepoIDs := reqBody[keyRepoIDs].([]any)
-					assert.Equal(t, len(reqRepoIDs), 2)
+					if len(reqRepoIDs) != 2 {
+						t.Errorf("unexpected repository_ids length: got %d, want 2", len(reqRepoIDs))
+					}
+
 					reqRepos := reqBody[keyRepos].([]any)
-					assert.Equal(t, len(reqRepos), 2)
+					if len(reqRepos) != 2 {
+						t.Errorf("unexpected repositories length: got %d, want 2", len(reqRepos))
+					}
 				}
 
 				var resBody []byte
@@ -120,8 +204,10 @@ func TestIntegration(t *testing.T) {
 						"expires_at": testTokenExp,
 					})
 				}
+
+				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusCreated)
-				w.Write(resBody)
+				_, _ = w.Write(resBody)
 			}),
 		)
 		defer ts.Close()
@@ -135,10 +221,46 @@ func TestIntegration(t *testing.T) {
 	t.Run("ListPermissionSets", testListPermissionSets)
 	t.Run("CreateTokenByInstallationID", testCreateTokenByInstallationID)
 	t.Run("CreateTokenByOrgName", testCreateTokenByOrgName)
-	t.Run("RevokeTokens", testRevokeTokens)
+	t.Run("CreatePermissionSetToken", testCreatePermissionSetToken)
+	t.Run("RevokeTokens", func(t *testing.T) {
+		testRevokeTokens(t)
+		if githubAPIStubbed {
+			assert.Assert(t, hasRevokedToken(testToken), "expected GitHub revocation call for minted token")
+		}
+	})
+	t.Run("RenewLeaseRejected", testRenewLeaseRejected)
+	t.Run("RevokeSingleLease", func(t *testing.T) {
+		testRevokeSingleLease(t, hasRevokedToken)
+	})
+	t.Run("AutoExpireLeaseRevokesAtGitHub", func(t *testing.T) {
+		if !githubAPIStubbed {
+			if os.Getenv("CI") != "" {
+				t.Fatal("CI integration run must use stubbed GitHub API")
+			}
+
+			t.SkipNow()
+		}
+
+		testAutoExpireLease(t, hasRevokedToken)
+	})
+	t.Run("ExpiredTokenRejectedNoDefaultLease", func(t *testing.T) {
+		if !githubAPIStubbed {
+			if os.Getenv("CI") != "" {
+				t.Fatal("CI integration run must use stubbed GitHub API")
+			}
+
+			t.SkipNow()
+		}
+
+		testExpiredTokenRejected(t, hasRevokedToken)
+	})
 	t.Run("CreateTokenWithConstraints", testCreateTokenByInstallationIDWithConstraints)
+	t.Run("MetricsBoundedCardinality", testMetricsBoundedCardinality)
 	t.Run("WriteReadConfigPermissionSetCreateTokenWithRacyness", func(t *testing.T) {
 		if !githubAPIStubbed || testing.Short() || debug {
+			if os.Getenv("CI") != "" {
+				t.Fatal("CI integration run must not skip racyness subtest")
+			}
 			// We do not want to smash the real GitHub API, nor do we want to
 			// delay a deliberately short test run.
 			t.SkipNow()
@@ -445,6 +567,9 @@ func testRevokeTokens(t *testing.T) {
 
 func testCreateTokenByInstallationIDWithConstraints(t *testing.T) {
 	if !githubAPIStubbed {
+		if os.Getenv("CI") != "" {
+			t.Fatal("CI integration run must use stubbed GitHub API")
+		}
 		// We cannot validate constraints when using the real GitHub API
 		// during acceptance testing because we are not in control of the
 		// repository IDs and scopes available to the GitHub App install.
@@ -481,6 +606,157 @@ func testCreateTokenByInstallationIDWithConstraints(t *testing.T) {
 	}
 
 	assertHashedTokenMatchesToken(t, resData)
+}
+
+func testRenewLeaseRejected(t *testing.T) {
+	res, err := vaultDo(
+		t,
+		http.MethodPost,
+		fmt.Sprintf("/v1/github/%s", pathPatternToken),
+		map[string]any{keyInstallationID: installationID},
+	)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Assert(t, statusCode(res.StatusCode).Successful())
+
+	var mintBody map[string]any
+	assert.NilError(t, json.NewDecoder(res.Body).Decode(&mintBody))
+
+	leaseID, ok := mintBody["lease_id"].(string)
+	assert.Assert(t, ok && leaseID != "")
+	assert.Equal(t, mintBody["renewable"], false)
+
+	renewRes, err := vaultDo(
+		t,
+		http.MethodPut,
+		"/v1/sys/leases/renew",
+		map[string]any{"lease_id": leaseID},
+	)
+	assert.NilError(t, err)
+	defer renewRes.Body.Close()
+	assert.Equal(t, renewRes.StatusCode, http.StatusBadRequest)
+
+	rawBody, err := io.ReadAll(renewRes.Body)
+	assert.NilError(t, err)
+	assert.Assert(t, strings.Contains(string(rawBody), "lease is not renewable"),
+		"unexpected renew response: %s", string(rawBody))
+
+	// Clean up the minted lease.
+	revokeRes, err := vaultDo(
+		t,
+		http.MethodPut,
+		"/v1/sys/leases/revoke",
+		map[string]any{"lease_id": leaseID},
+	)
+	assert.NilError(t, err)
+	defer revokeRes.Body.Close()
+	assert.Assert(t, statusCode(revokeRes.StatusCode).Successful())
+}
+
+func testRevokeSingleLease(t *testing.T, hasRevokedToken func(string) bool) {
+	res, err := vaultDo(
+		t,
+		http.MethodPost,
+		fmt.Sprintf("/v1/github/%s", pathPatternToken),
+		map[string]any{keyInstallationID: installationID},
+	)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Assert(t, statusCode(res.StatusCode).Successful())
+
+	var mintBody map[string]any
+	assert.NilError(t, json.NewDecoder(res.Body).Decode(&mintBody))
+
+	leaseID, ok := mintBody["lease_id"].(string)
+	assert.Assert(t, ok && leaseID != "")
+
+	leaseDuration, ok := mintBody["lease_duration"].(float64)
+	assert.Assert(t, ok && leaseDuration > 0 && leaseDuration <= 3600,
+		"unexpected lease_duration %v", mintBody["lease_duration"])
+
+	revokeRes, err := vaultDo(
+		t,
+		http.MethodPut,
+		"/v1/sys/leases/revoke",
+		map[string]any{"lease_id": leaseID},
+	)
+	assert.NilError(t, err)
+	defer revokeRes.Body.Close()
+	assert.Assert(t, statusCode(revokeRes.StatusCode).Successful())
+
+	if githubAPIStubbed {
+		assert.Assert(t, hasRevokedToken(testToken), "expected single-lease revocation to call GitHub")
+	}
+}
+
+func testAutoExpireLease(t *testing.T, hasRevokedToken func(string) bool) {
+	res, err := vaultDo(
+		t,
+		http.MethodPost,
+		fmt.Sprintf("/v1/github/%s", pathPatternToken),
+		map[string]any{keyInstallationID: testInsIDShortTTL},
+	)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Assert(t, statusCode(res.StatusCode).Successful())
+
+	var mintBody map[string]any
+	assert.NilError(t, json.NewDecoder(res.Body).Decode(&mintBody))
+
+	leaseID, ok := mintBody["lease_id"].(string)
+	assert.Assert(t, ok && leaseID != "")
+
+	leaseDuration, ok := mintBody["lease_duration"].(float64)
+	assert.Assert(t, ok && leaseDuration > 0 && leaseDuration <= 5,
+		"expected short lease duration (1-5s), got %v", mintBody["lease_duration"])
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if hasRevokedToken(testTokenShortTTL) {
+			return
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	t.Fatalf("timed out waiting for automatic lease expiration to revoke %s", leaseID)
+}
+
+func testExpiredTokenRejected(t *testing.T, hasRevokedToken func(string) bool) {
+	res, err := vaultDo(
+		t,
+		http.MethodPost,
+		fmt.Sprintf("/v1/github/%s", pathPatternToken),
+		map[string]any{keyInstallationID: testInsIDExpired},
+	)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Assert(t, statusCode(res.StatusCode).Unsuccessful(),
+		"expected expired token mint to fail, got status %d", res.StatusCode)
+	assert.Assert(t, hasRevokedToken(testTokenExpired),
+		"expected best-effort GitHub revocation on expired token rejection")
+}
+
+func testMetricsBoundedCardinality(t *testing.T) {
+	req, err := http.NewRequest(http.MethodGet, vaultAddr+"/v1/github/"+pathPatternMetrics, nil)
+	assert.NilError(t, err)
+
+	// /github/metrics is unauthenticated; intentionally omit X-Vault-Token.
+	res, err := http.DefaultClient.Do(req)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Equal(t, res.StatusCode, http.StatusOK)
+
+	bodyBytes, err := io.ReadAll(res.Body)
+	assert.NilError(t, err)
+
+	body := string(bodyBytes)
+	assert.Assert(t, strings.Contains(body, prefixMetrics+"_request_duration_seconds_count"))
+	assert.Assert(t, strings.Contains(body, prefixMetrics+"_revocation_request_duration_seconds_count"))
+	assert.Assert(t, !strings.Contains(body, strconv.Itoa(installationID)),
+		"unauthenticated /metrics leaked raw installation_id %d", installationID)
+	assert.Assert(t, !strings.Contains(body, fmt.Sprintf(`org_name=%q`, orgName)),
+		"unauthenticated /metrics leaked raw org_name %q", orgName)
 }
 
 func assertHashedTokenMatchesToken(t *testing.T, resData map[string]any) {
