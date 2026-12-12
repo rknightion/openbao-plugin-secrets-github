@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.1.7...v0.2.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* bind revocation to the issuer, require HTTPS and bound API responses ([#296](https://github.com/rknightion/openbao-plugin-secrets-github/issues/296))
+
+### Bug Fixes
+
+* bind revocation to the issuer, require HTTPS and bound API responses ([#296](https://github.com/rknightion/openbao-plugin-secrets-github/issues/296)) ([91d2a58](https://github.com/rknightion/openbao-plugin-secrets-github/commit/91d2a58451100bbdfc7f616036f01b13f851e39e))
+* **deps:** build with Go 1.27.5 for GO-2026-7052/7051/7038 ([#292](https://github.com/rknightion/openbao-plugin-secrets-github/issues/292)) ([642aac3](https://github.com/rknightion/openbao-plugin-secrets-github/commit/642aac3420945362fb5186009ca289e7147b600b))
+
 ## [0.1.7](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.1.6...v0.1.7) (2026-12-06)
 
 
