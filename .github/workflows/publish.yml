@@ -43,8 +43,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
-          # RELEASE_TAG is interpolated into a multi-line `tags: |` block
-          # further down. A dispatch input containing a newline could append
+          # RELEASE_TAG becomes the image tag written by the index step
+          # further down. A dispatch input containing a newline could smuggle
           # an arbitrary extra image tag, so reject anything that isn't a
           # single line matching a version tag.
           if [[ "$(printf '%s' "$RELEASE_TAG" | wc -l)" -ne 0 ]] || ! [[ "$RELEASE_TAG" =~ ^v[0-9] ]]; then
@@ -204,9 +204,61 @@ jobs:
           context: .
           file: Containerfile
           platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ghcr.io/rknightion/openbao-plugin-secrets-github:${{ steps.tag.outputs.tag }}
+          # Pushed by digest, with no tag: the release tag is only written by the
+          # next step, once the index carries the arm64 variant OpenBao asks for.
+          outputs: type=image,name=ghcr.io/rknightion/openbao-plugin-secrets-github,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Tag the image index with the arm64 variant
+        id: index
+        # buildx drops the v8 variant of linux/arm64 (platform normalisation
+        # removes it, so naming linux/arm64/v8 changes nothing), but OpenBao's
+        # OCI downloader asks for linux/arm64/v8 and rejects an index entry with no
+        # variant ("no child with platform linux/arm64/v8 in index"). Rebuild the
+        # index from the pushed one with only that field added: the child manifests
+        # and their digests, and the attestation entries, are untouched, so the
+        # binaries and the checksums.txt check below are unaffected.
+        env:
+          IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github
+          SOURCE_DIGEST: ${{ steps.push.outputs.digest }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/index"
+          mkdir -p "$work/descriptors"
+          docker buildx imagetools inspect --raw "${IMAGE}@${SOURCE_DIGEST}" > "$work/source.json"
+          python3 - "$work/source.json" "$work/descriptors" <<'PY'
+          import json, sys
+          source, out = sys.argv[1], sys.argv[2]
+          patched = 0
+          for i, m in enumerate(json.load(open(source))["manifests"]):
+              p = m.get("platform", {})
+              if p.get("os") == "linux" and p.get("architecture") == "arm64" and not p.get("variant"):
+                  p["variant"] = "v8"
+                  patched += 1
+              json.dump(m, open(f"{out}/{i:02d}.json", "w"))
+          if patched != 1:
+              sys.exit(f"expected exactly one linux/arm64 entry without a variant, patched {patched}")
+          PY
+          args=()
+          for f in "$work"/descriptors/*.json; do args+=(-f "$f"); done
+          docker buildx imagetools create "${args[@]}" -t "${IMAGE}:${RELEASE_TAG}"
+          docker buildx imagetools inspect --raw "${IMAGE}:${RELEASE_TAG}" > "$work/tagged.json"
+          python3 - "$work/source.json" "$work/tagged.json" <<'PY'
+          import json, sys
+          src = json.load(open(sys.argv[1]))["manifests"]
+          new = json.load(open(sys.argv[2]))["manifests"]
+          arm = [m for m in new if m.get("platform", {}).get("architecture") == "arm64" and m["platform"].get("os") == "linux"]
+          if len(arm) != 1 or arm[0]["platform"].get("variant") != "v8":
+              sys.exit(f"tagged index has no single linux/arm64/v8 entry: {arm}")
+          for m in new:
+              if m is arm[0]:
+                  m["platform"].pop("variant")
+          if new != src:
+              sys.exit("tagged index differs from the pushed index in more than the arm64 variant")
+          print("verified: tagged index equals the pushed index plus linux/arm64 variant v8")
+          PY
+          # --raw prints the manifest bytes unchanged, so their sha256 is the index digest.
+          echo "digest=sha256:$(sha256sum "$work/tagged.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       # Attestations are separate artifacts: they add no input to the build and
       # leave the binaries and the image layers byte-identical.
@@ -229,7 +281,7 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/rknightion/openbao-plugin-secrets-github
-          subject-digest: ${{ steps.push.outputs.digest }}
+          subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
 
       - name: Attest binary build provenance
