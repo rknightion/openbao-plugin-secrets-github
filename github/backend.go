@@ -18,7 +18,10 @@ const backendHelp = `
 GitHub Apps Token Backend
 `
 
-const backendSecretType = "github_token"
+const (
+	backendSecretType = "github_token"
+	keyRevocationURL  = "revocation_url"
+)
 
 const (
 	errBackendConfigNil = Error("backend configuration was nil")
@@ -30,6 +33,10 @@ const (
 type backend struct {
 	*framework.Backend
 
+	// allowInsecureHTTP is a process-level development override captured when
+	// the backend starts; it cannot be changed through an OpenBao request.
+	allowInsecureHTTP bool
+
 	// The actual GitHub client and a lock used for controlling access allowing
 	// for safe rotation if the mounted configuration changes.
 	client     *Client
@@ -40,7 +47,7 @@ type backend struct {
 
 // Factory creates a configured logical.Backend for the GitHub plugin.
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
-	b := new(backend)
+	b := &backend{allowInsecureHTTP: insecureHTTPAllowed()}
 
 	b.Backend = &framework.Backend{
 		Help:        strings.TrimSpace(backendHelp),
@@ -65,6 +72,10 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 				"token": {
 					Type:        framework.TypeString,
 					Description: "GitHub token.",
+				},
+				keyRevocationURL: {
+					Type:        framework.TypeString,
+					Description: "Immutable GitHub token revocation URL.",
 				},
 			},
 			// Allow explicit GitHub token revocation via the Vault lease API.
@@ -179,7 +190,7 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
 		return err
 	}
 
-	client, err := NewClient(config)
+	client, err := newClient(config, b.allowInsecureHTTP)
 	if err != nil {
 		return fmt.Errorf("%s: %w", errClientCreate, err)
 	}

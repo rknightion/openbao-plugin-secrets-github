@@ -28,7 +28,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 
@@ -53,6 +53,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -207,7 +208,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 
 				b, storage := testBackend(t)
 
-				ts := httptest.NewServer(http.HandlerFunc(
+				ts := httptest.NewTLSServer(http.HandlerFunc(
 					func(_ http.ResponseWriter, _ *http.Request) {
 						t.Error("empty constraints must not reach GitHub")
 					}),
@@ -225,6 +226,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 					},
 				})
 				assert.NilError(t, err)
+				trustBackendTestServer(t, b, storage, ts)
 
 				r, err := b.HandleRequest(context.Background(), &logical.Request{
 					Storage:   storage,
@@ -282,7 +284,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 				w.WriteHeader(http.StatusUnprocessableEntity)
@@ -301,6 +303,7 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,

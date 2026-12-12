@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ func TestBackend_Revoke(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
 
 		ts := httptest.NewServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
@@ -31,25 +33,16 @@ func TestBackend_Revoke(t *testing.T) {
 		)
 		defer ts.Close()
 
-		_, err := b.HandleRequest(context.Background(), &logical.Request{
-			Storage:   storage,
-			Operation: logical.CreateOperation,
-			Path:      pathPatternConfig,
-			Data: map[string]any{
-				keyAppID:   testAppID1,
-				keyPrvKey:  testPrvKeyValid,
-				keyBaseURL: ts.URL,
-			},
-		})
-		assert.NilError(t, err)
-
 		successes := testRevokeMetricCount(t, "true")
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: logical.RevokeOperation,
 			Secret: &logical.Secret{
-				InternalData: map[string]any{"secret_type": backendSecretType},
+				InternalData: map[string]any{
+					"secret_type":    backendSecretType,
+					keyRevocationURL: ts.URL + "/installation/token",
+				},
 			},
 			Data: map[string]any{
 				"token": testToken,
@@ -62,10 +55,11 @@ func TestBackend_Revoke(t *testing.T) {
 		assert.Assert(t, testRevokeMetricCount(t, "true") > successes)
 	})
 
-	t.Run("FailedClient", func(t *testing.T) {
+	t.Run("MissingRevocationURL", func(t *testing.T) {
 		t.Parallel()
 
-		b, storage := testBackend(t, failVerbRead)
+		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -73,8 +67,11 @@ func TestBackend_Revoke(t *testing.T) {
 			Secret: &logical.Secret{
 				InternalData: map[string]any{"secret_type": backendSecretType},
 			},
+			Data: map[string]any{
+				"token": testToken,
+			},
 		})
-		assert.ErrorContains(t, err, errConfRetrieval.Error())
+		assert.ErrorContains(t, err, errMissingRevocationURL.Error())
 		assert.Assert(t, is.Nil(r))
 	})
 
@@ -82,23 +79,16 @@ func TestBackend_Revoke(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)
-
-		_, err := b.HandleRequest(context.Background(), &logical.Request{
-			Storage:   storage,
-			Operation: logical.CreateOperation,
-			Path:      pathPatternConfig,
-			Data: map[string]any{
-				keyAppID:  testAppID1,
-				keyPrvKey: testPrvKeyValid,
-			},
-		})
-		assert.NilError(t, err)
+		b.allowInsecureHTTP = true
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: logical.RevokeOperation,
 			Secret: &logical.Secret{
-				InternalData: map[string]any{"secret_type": backendSecretType},
+				InternalData: map[string]any{
+					"secret_type":    backendSecretType,
+					keyRevocationURL: githubPublicAPI + "/installation/token",
+				},
 			},
 			Data: map[string]any{
 				"token": struct{}{},
@@ -112,6 +102,7 @@ func TestBackend_Revoke(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
 
 		ts := httptest.NewServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
@@ -122,25 +113,16 @@ func TestBackend_Revoke(t *testing.T) {
 		)
 		defer ts.Close()
 
-		_, err := b.HandleRequest(context.Background(), &logical.Request{
-			Storage:   storage,
-			Operation: logical.CreateOperation,
-			Path:      pathPatternConfig,
-			Data: map[string]any{
-				keyAppID:   testAppID1,
-				keyPrvKey:  testPrvKeyValid,
-				keyBaseURL: ts.URL,
-			},
-		})
-		assert.NilError(t, err)
-
 		failures := testRevokeMetricCount(t, "false")
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
 			Operation: logical.RevokeOperation,
 			Secret: &logical.Secret{
-				InternalData: map[string]any{"secret_type": backendSecretType},
+				InternalData: map[string]any{
+					"secret_type":    backendSecretType,
+					keyRevocationURL: ts.URL + "/installation/token",
+				},
 			},
 			Data: map[string]any{
 				"token": testToken,
@@ -157,6 +139,7 @@ func TestBackend_Revoke(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
 
 		var gotAuth atomic.Value
 
@@ -190,7 +173,7 @@ func TestBackend_Revoke(t *testing.T) {
 			Secret: &logical.Secret{
 				InternalData: map[string]any{
 					"secret_type": backendSecretType,
-					"token":       testToken,
+					"token":       testToken, keyRevocationURL: ts.URL + "/installation/token",
 				},
 			},
 		})
@@ -256,6 +239,7 @@ func TestBackend_Revoke(t *testing.T) {
 				t.Parallel()
 
 				b, storage := testBackend(t)
+				b.allowInsecureHTTP = true
 
 				var requests atomic.Int32
 
@@ -297,7 +281,7 @@ func TestBackend_Revoke(t *testing.T) {
 		}
 	})
 
-	t.Run("FailedClientRecordsFailureMetric", func(t *testing.T) {
+	t.Run("MissingTokenRecordsFailureWithoutConfig", func(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t, failVerbRead)
@@ -310,7 +294,7 @@ func TestBackend_Revoke(t *testing.T) {
 				InternalData: map[string]any{"secret_type": backendSecretType},
 			},
 		})
-		assert.ErrorContains(t, err, errConfRetrieval.Error())
+		assert.ErrorContains(t, err, errMissingRevokeToken.Error())
 		assert.Assert(t, is.Nil(r))
 		assert.Assert(t, testRevokeMetricCount(t, "false") > failures)
 	})
@@ -319,6 +303,7 @@ func TestBackend_Revoke(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
 
 		_, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -353,6 +338,7 @@ func TestBackend_RenewUnsupported(t *testing.T) {
 	t.Parallel()
 
 	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
 
 	r, err := b.HandleRequest(context.Background(), &logical.Request{
 		Storage:   storage,
@@ -366,6 +352,223 @@ func TestBackend_RenewUnsupported(t *testing.T) {
 	})
 	assert.Assert(t, is.Nil(r))
 	assert.Equal(t, err, logical.ErrUnsupportedOperation)
+}
+
+func TestBackend_RevokeUsesIssuingURLAfterRotation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		issuerStatus int
+		wantErr      bool
+	}{
+		{
+			name:         "IssuerSuccess",
+			issuerStatus: http.StatusNoContent,
+		},
+		{
+			name:         "IssuerFailureNotMaskedByCurrent401",
+			issuerStatus: http.StatusForbidden,
+			wantErr:      true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tokenResponse, err := json.Marshal(map[string]any{
+				"token":      testToken,
+				"expires_at": testTokenExp,
+			})
+			assert.NilError(t, err)
+
+			var issuerRevocations atomic.Int64
+			issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPost:
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write(tokenResponse)
+				case http.MethodDelete:
+					issuerRevocations.Add(1)
+					w.WriteHeader(tc.issuerStatus)
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer issuer.Close()
+
+			var currentRevocations atomic.Int64
+			current := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					currentRevocations.Add(1)
+				}
+
+				w.WriteHeader(http.StatusUnauthorized)
+			}))
+			defer current.Close()
+
+			ctx := context.Background()
+			b, storage := testBackend(t)
+			b.allowInsecureHTTP = true
+
+			_, err = b.HandleRequest(ctx, &logical.Request{
+				Storage:   storage,
+				Operation: logical.CreateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyAppID:   testAppID1,
+					keyPrvKey:  testPrvKeyValid,
+					keyBaseURL: issuer.URL,
+				},
+			})
+			assert.NilError(t, err)
+
+			issued, err := b.HandleRequest(ctx, &logical.Request{
+				Storage:   storage,
+				Operation: logical.CreateOperation,
+				Path:      pathPatternToken,
+				Data: map[string]any{
+					keyInstallationID: testInsID1,
+				},
+			})
+			assert.NilError(t, err)
+			assert.Assert(t, issued != nil)
+			assert.Assert(t, issued.Secret != nil)
+			assert.Equal(
+				t,
+				issued.Secret.InternalData[keyRevocationURL],
+				issuer.URL+"/installation/token",
+			)
+			_, exposed := issued.Data[keyRevocationURL]
+			assert.Assert(t, !exposed)
+
+			_, err = b.HandleRequest(ctx, &logical.Request{
+				Storage:   storage,
+				Operation: logical.UpdateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyAppID:   testAppID1,
+					keyPrvKey:  testPrvKeyValid,
+					keyBaseURL: current.URL,
+				},
+			})
+			assert.NilError(t, err)
+
+			revoked, err := b.HandleRequest(ctx, &logical.Request{
+				Storage:   storage,
+				Operation: logical.RevokeOperation,
+				Secret:    issued.Secret,
+				Data: map[string]any{
+					"token":          issued.Data["token"],
+					keyRevocationURL: current.URL + "/installation/token",
+				},
+			})
+			if tc.wantErr {
+				assert.ErrorContains(t, err, errUnableToRevokeAccessToken.Error())
+				assert.Assert(t, is.Nil(revoked))
+			} else {
+				assert.NilError(t, err)
+				assert.DeepEqual(t, revoked, &logical.Response{})
+			}
+
+			assert.Equal(t, issuerRevocations.Load(), int64(1))
+			assert.Equal(t, currentRevocations.Load(), int64(0))
+		})
+	}
+}
+
+func TestBackend_RevokeRejectsCrossOriginRedirect(t *testing.T) {
+	t.Parallel()
+
+	var redirectedRequests atomic.Int64
+	redirected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectedRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer redirected.Close()
+
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirected.URL+"/installation/token", http.StatusTemporaryRedirect)
+	}))
+	defer issuer.Close()
+
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+	r, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: logical.RevokeOperation,
+		Secret: &logical.Secret{
+			InternalData: map[string]any{
+				"secret_type":    backendSecretType,
+				keyRevocationURL: issuer.URL + "/installation/token",
+			},
+		},
+		Data: map[string]any{
+			"token": testToken,
+		},
+	})
+	assert.ErrorContains(t, err, errRevocationRedirect.Error())
+	assert.Assert(t, is.Nil(r))
+	assert.Equal(t, redirectedRequests.Load(), int64(0))
+}
+
+func TestBackend_RevokeAllowsSameOriginRedirect(t *testing.T) {
+	t.Parallel()
+
+	var redirectedRequests atomic.Int64
+	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/installation/token" {
+			http.Redirect(w, r, "/api/v3/installation/token", http.StatusTemporaryRedirect)
+
+			return
+		}
+
+		redirectedRequests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer issuer.Close()
+
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+	r, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: logical.RevokeOperation,
+		Secret: &logical.Secret{
+			InternalData: map[string]any{
+				"secret_type":    backendSecretType,
+				keyRevocationURL: issuer.URL + "/installation/token",
+			},
+		},
+		Data: map[string]any{
+			"token": testToken,
+		},
+	})
+	assert.NilError(t, err)
+	assert.DeepEqual(t, r, &logical.Response{})
+	assert.Equal(t, redirectedRequests.Load(), int64(1))
+}
+
+func TestBackend_RevokeRejectsInsecureRemoteURL(t *testing.T) {
+	t.Parallel()
+
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+	r, err := b.HandleRequest(context.Background(), &logical.Request{
+		Storage:   storage,
+		Operation: logical.RevokeOperation,
+		Secret: &logical.Secret{
+			InternalData: map[string]any{
+				"secret_type":    backendSecretType,
+				keyRevocationURL: "http://example.invalid/installation/token",
+			},
+		},
+		Data: map[string]any{
+			"token": testToken,
+		},
+	})
+	assert.ErrorContains(t, err, errInvalidRevocationURL.Error())
+	assert.Assert(t, is.Nil(r))
 }
 
 // testRevokeMetricCount returns the number of revocations recorded for the given

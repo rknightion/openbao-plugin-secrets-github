@@ -87,6 +87,13 @@ func TestIntegration(t *testing.T) {
 	}
 
 	if baseURL == "" {
+		if !insecureHTTPAllowed() {
+			t.Fatalf(
+				"set %s=true for the OpenBao plugin and integration test to use the local HTTP stub",
+				envAllowInsecureHTTP,
+			)
+		}
+
 		// Take control of the upstream GitHub API by stubbing it.
 		githubAPIStubbed = true
 

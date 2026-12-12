@@ -16,7 +16,7 @@ OpenBao path.
 |---|---|---|---|---|
 | `app_id` | integer | yes | — | The GitHub App's numeric Application ID. |
 | `prv_key` | string | yes | — | The App's private key for signing GitHub access token requests (JWTs). Must be PEM PKCS#1 `RSA PRIVATE KEY` format — anything else is rejected at write time. |
-| `base_url` | string | no | `https://api.github.com` | Base URL for GitHub API requests. Set this to a GitHub Enterprise Server instance's API base to target GHES instead of github.com. Must be a valid absolute URL — an unparseable value is rejected at write time. |
+| `base_url` | string | no | `https://api.github.com` | HTTPS base URL for GitHub API requests. Set this to a GitHub Enterprise Server instance's API base to target GHES instead of github.com. The URL must be absolute and include a host. |
 | `exclude_repository_metadata` | boolean | no | `false` | When `true`, trims a token response's `repositories` list down to bare repository names instead of full repository metadata objects, reducing response size and memory use for installations with many repositories. |
 
 There is **no `installation_id` field on this config path**. Installation ID is supplied per
@@ -48,8 +48,10 @@ it reads as an empty string.
 
 - `prv_key` is parsed as PEM and then as a PKCS#1 RSA private key at write time. A key that fails
   either parse is rejected with a 400 before it is ever persisted.
-- `base_url` is parsed with `url.ParseRequestURI` at write time; an unparseable value is rejected
-  with a 400.
+- `base_url` must be an absolute HTTPS URL with a non-empty host. Plaintext HTTP, relative,
+  hostless, and malformed values are rejected with a 400 before credentials can use them.
+- Local HTTP is available only through the disabled-by-default, loopback-only development
+  override described in [Security](security.md#configuration-write-validation).
 - Changing `base_url` when a private key (`prv_key`) is already configured requires supplying
   `prv_key` in the same request; otherwise the write is rejected with HTTP 400 and leaves the
   stored configuration unchanged (see [Security](security.md#configuration-write-validation)).

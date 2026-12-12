@@ -96,8 +96,8 @@ jobs:
           # shellcheck disable=SC2086 # BAO_RESOLVE is two curl words
           body=$(curl -sS --max-time 15 $BAO_RESOLVE "https://openbao.${suffix}/v1/sys/health")
           echo "$body"
-          echo "$body" | grep -q '"initialized":true' || { echo "::error::not initialized"; exit 1; }
-          echo "$body" | grep -q '"sealed":false'     || { echo "::error::OpenBao is SEALED -- no token can be minted until it unseals"; exit 1; }
+          grep -q '"initialized":true' <<< "$body" || { echo "::error::not initialized"; exit 1; }
+          grep -q '"sealed":false' <<< "$body"     || { echo "::error::OpenBao is SEALED -- no token can be minted until it unseals"; exit 1; }
           echo "reachable, initialized, unsealed"
 
       - name: Public DNS still resolves after joining the tailnet
@@ -144,14 +144,34 @@ jobs:
           PY
 
       - name: The ACL grant really is OpenBao-only
-        # camden itself (10.0.0.5) is the meaningful negative: OpenBao runs on
-        # that host, and the entire reason it has its own tailnet identity is
-        # so CI is granted OpenBao alone rather than everything camden fronts.
+        # The host behind the service must remain outside the runner's ACL grant.
+        env:
+          DENIED_HOST: ${{ vars.BROKER_ACL_DENIED_HOST }}
+          PROBE_PYTHON: ${{ steps.probe-python.outputs.python-path }}
         run: |
           set -euo pipefail
-          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 https://10.0.0.5/ || true)
-          if [ "$code" != "000" ]; then
-            echo "::error::reached camden:443 (HTTP $code) -- tag:gha egress is wider than the ACL intends"
-            exit 1
-          fi
-          echo "camden:443 correctly unreachable from tag:gha"
+          "$PROBE_PYTHON" - <<'PY'
+          import ipaddress
+          import os
+          import socket
+          import sys
+
+          host = ipaddress.IPv4Address(os.environ["DENIED_HOST"])
+          if not host.is_private or host.is_loopback or host.is_unspecified:
+              sys.exit("Expected a private network address for the ACL check")
+
+          try:
+              connection = socket.create_connection((str(host), 443), timeout=8)
+          except TimeoutError:
+              print("restricted host on port 443 TCP connection timed out as expected for the ACL deny")
+          except ConnectionRefusedError:
+              print("::error::restricted host on port 443 refused the TCP connection -- tag:gha reached the endpoint")
+              sys.exit(1)
+          except OSError as error:
+              print(f"::error::restricted host on port 443 ACL probe inconclusive: {error}")
+              sys.exit(1)
+          else:
+              connection.close()
+              print("::error::reached restricted host on port 443 over TCP -- tag:gha egress is wider than the ACL intends")
+              sys.exit(1)
+          PY

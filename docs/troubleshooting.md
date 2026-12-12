@@ -18,8 +18,8 @@ read directly rather than retyped or re-escaped.
 
 ## Config write rejected: "unable to parse base URL"
 
-**Cause.** `base_url` is parsed with a strict absolute-URL parser at write time. A bare hostname,
-a relative path, or a malformed scheme is rejected before it is ever persisted.
+**Cause.** `base_url` must be an absolute HTTPS URL with a non-empty host. Plaintext HTTP, a bare
+hostname, a relative path, a hostless URL, or a malformed scheme is rejected before persistence.
 
 **Fix.** Supply a full base URL, e.g. `https://github.example.com/api/v3` for GitHub Enterprise
 Server, or omit the field entirely to use the public GitHub API default.

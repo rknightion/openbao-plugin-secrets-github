@@ -115,7 +115,10 @@ func testBackend(t *testing.T, fvs ...failVerb) (*backend, logical.Storage) {
 	b, err := Factory(context.Background(), config)
 	assert.NilError(t, err)
 
-	return b.(*backend), config.StorageView
+	testBackend := b.(*backend)
+	testBackend.allowInsecureHTTP = false
+
+	return testBackend, config.StorageView
 }
 
 func TestBackend_Config(t *testing.T) {
@@ -858,7 +861,7 @@ func newConnTrackingServer(t *testing.T) *connTrackingServer {
 		default:
 		}
 	}
-	ts.Start()
+	ts.StartTLS()
 
 	s.Server = ts
 	t.Cleanup(ts.Close)
@@ -961,6 +964,7 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 
 			client, closer, err := b.Client(ctx, storage)
 			assert.NilError(t, err)
+			trustTestServer(t, client, ts.Server)
 
 			_, err = client.Token(ctx, &tokenRequest{InstallationID: testInsID1})
 			assert.NilError(t, err)
