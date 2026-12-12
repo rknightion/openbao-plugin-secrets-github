@@ -1,5 +1,10 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+# Reviewed source-gate tool versions shared by every installation path.
+golangci_lint_version := "v2.15.0"
+govulncheck_version := "v1.10.0"
+goimports_version := "v0.53.0"
+
 # show the task surface
 default:
     @just --list
@@ -7,9 +12,9 @@ default:
 # install the Go module dependencies and local task tools idempotently
 setup:
     go mod download
-    command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
-    command -v govulncheck >/dev/null || go install golang.org/x/vuln/cmd/govulncheck@latest
-    command -v goimports >/dev/null || go install golang.org/x/tools/cmd/goimports@latest
+    command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }}
+    command -v govulncheck >/dev/null || go install golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }}
+    command -v goimports >/dev/null || go install golang.org/x/tools/cmd/goimports@{{ goimports_version }}
 
 # Install pinned source-gate tools and warm the Go build cache for Cursor Cloud.
 [script('bash')]
@@ -17,9 +22,9 @@ cloud-bootstrap:
     set -euo pipefail
     export GOBIN="$(go env GOPATH)/bin"
     export PATH="$GOBIN:$PATH"
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-    go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-    go install golang.org/x/tools/cmd/goimports@v0.53.0
+    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }}
+    go install golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }}
+    go install golang.org/x/tools/cmd/goimports@{{ goimports_version }}
     just setup </dev/null
     go build -mod=readonly -o /dev/null ./...
     go test -mod=readonly -race -cover -c -o /dev/null ./...
@@ -76,6 +81,8 @@ test-integration:
     set -euo pipefail
     command -v bao >/dev/null || { echo "error: bao binary not found on PATH" >&2; exit 1; }
     tmpdir="$(mktemp -d)"
+    # OpenBao checks the physical plugin path, including on macOS where /var is a symlink.
+    tmpdir="$(cd "$tmpdir" && pwd -P)"
     bao_pid=""
     cleanup() {
       if [[ -n "$bao_pid" ]]; then
@@ -116,6 +123,7 @@ test-integration:
     raise SystemExit(1)
     ')"
 
+    export OPENBAO_GITHUB_ALLOW_INSECURE_HTTP=true
     bao server -dev \
       -dev-root-token-id=root \
       -dev-listen-address="127.0.0.1:${port}" \

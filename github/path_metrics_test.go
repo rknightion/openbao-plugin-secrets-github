@@ -38,7 +38,7 @@ func TestBackend_PathMetricsRead(t *testing.T) {
 	t.Run("InstallationsDuration", func(t *testing.T) {
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 
@@ -59,6 +59,7 @@ func TestBackend_PathMetricsRead(t *testing.T) {
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		installRes, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -113,7 +114,7 @@ func TestBackend_PathMetricsRead(t *testing.T) {
 	t.Run("BoundedTokenMetricCardinality", func(t *testing.T) {
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, r *http.Request) {
 				t.Helper()
 
@@ -154,6 +155,7 @@ func TestBackend_PathMetricsRead(t *testing.T) {
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		// Mint tokens with many distinct installation IDs and org names, via both
 		// bare token and permission-set paths.

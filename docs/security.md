@@ -65,6 +65,15 @@ under OpenBao's own management) sends the revocation immediately to GitHub's
 forgetting it locally. A revocation against a token GitHub already considers gone (expired or
 already revoked, which GitHub reports as 401) is treated as a successful revocation, not an error.
 
+Each new lease stores its original revocation URL internally. Changing the configured API
+endpoint leaves existing leases bound to the issuing service. Revocation rejects redirects
+to another origin.
+
+**Before upgrading**, pause issuance and revoke outstanding leases with the old plugin while
+the original API endpoint is still configured, or wait for the tokens to expire. Older leases
+lack the issuing URL. The new plugin returns an error for those leases because it cannot
+verify where to send the token. Switch any plaintext API endpoints to HTTPS before upgrading.
+
 ## Unauthenticated paths
 
 Two paths are served without requiring an OpenBao token: `github/info` (build/version metadata)
@@ -76,10 +85,17 @@ authorization.
 
 ## Configuration write validation
 
-`github/config` rejects a malformed private key or an unparseable `base_url` at write time
-(before persisting anything), and every write-capable path on this engine rejects unrecognized
-field names outright to prevent a config typo from silently degrading into a broken or
-partially-applied configuration.
+`github/config` rejects a malformed private key or a `base_url` that is not an absolute HTTPS URL
+with a host at write time (before persisting anything). The client repeats the URL check when it
+loads stored configuration, so legacy or directly constructed plaintext endpoints cannot carry
+App JWTs, installation-token responses, or revocation bearer tokens. Every write-capable path on
+this engine also rejects unrecognized field names outright to prevent a config typo from silently
+degrading into a broken or partially-applied configuration.
+
+The process-level `OPENBAO_GITHUB_ALLOW_INSECURE_HTTP` development override permits HTTP only for
+loopback harnesses that cannot terminate TLS. It is disabled by default, cannot be enabled through
+`github/config`, does not permit remote HTTP destinations, and must not be used in production
+because it deliberately removes transport confidentiality.
 
 In addition, changing `base_url` when a private key (`prv_key`) is already configured requires
 supplying `prv_key` in the same request; otherwise the write returns HTTP 400 and leaves the

@@ -65,6 +65,24 @@ func generateTestRSAPrvKey(t *testing.T) string {
 	})))
 }
 
+func TestParseBaseURLAllowsExplicitDevelopmentHTTP(t *testing.T) {
+	t.Parallel()
+
+	const developmentURL = "http://localhost/api/v3"
+
+	baseURL, err := parseBaseURL(developmentURL, true)
+	assert.NilError(t, err)
+	assert.Equal(t, baseURL.String(), developmentURL)
+}
+
+func TestParseBaseURLRejectsRemoteDevelopmentHTTP(t *testing.T) {
+	t.Parallel()
+
+	baseURL, err := parseBaseURL("http://github.example.com/api/v3", true)
+	assert.ErrorContains(t, err, errInsecureBaseURLLocal.Error())
+	assert.Assert(t, baseURL == nil)
+}
+
 func TestConfig_Update(t *testing.T) {
 	t.Parallel()
 
@@ -140,6 +158,43 @@ func TestConfig_Update(t *testing.T) {
 			},
 			changed: false,
 			err:     errUnableToParseBaseURL,
+		},
+		{
+			name: "BaseURLHTTP",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyBaseURL: "http://github.example.com/api/v3",
+				},
+			},
+			changed: false,
+			err:     errBaseURLMustUseHTTPS,
+		},
+		{
+			name: "BaseURLHostless",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyBaseURL: "https:///api/v3",
+				},
+			},
+			changed: false,
+			err:     errBaseURLMissingHost,
+		},
+		{
+			name: "BaseURLCanonicalizesHTTPSScheme",
+			new:  &Config{},
+			exp: &Config{
+				BaseURL: testBaseURLOther,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyBaseURL: "HTTPS://github.example.com/api/v3",
+				},
+			},
+			changed: true,
 		},
 		{
 			name: "BaseURLChangeWithoutPrvKey",

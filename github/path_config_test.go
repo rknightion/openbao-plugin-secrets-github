@@ -230,6 +230,55 @@ func TestBackend_PathConfigUpdate(t *testing.T) {
 	testBackendPathConfigCreateUpdate(t, logical.UpdateOperation)
 }
 
+func TestBackend_PathConfigRejectsUnsafeBaseURL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		baseURL    string
+		wantErrSub string
+	}{
+		{
+			name:       "HTTP",
+			baseURL:    "http://github.example.com/api/v3",
+			wantErrSub: errBaseURLMustUseHTTPS.Error(),
+		},
+		{
+			name:       "Hostless",
+			baseURL:    "https:///api/v3",
+			wantErrSub: errBaseURLMissingHost.Error(),
+		},
+		{
+			name:       "Relative",
+			baseURL:    "/api/v3",
+			wantErrSub: errBaseURLMissingHost.Error(),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			b, storage := testBackend(t)
+
+			resp, err := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   storage,
+				Operation: logical.CreateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyBaseURL: tc.baseURL,
+				},
+			})
+			assert.ErrorContains(t, err, tc.wantErrSub)
+			assert.Assert(t, is.Nil(resp))
+
+			entry, err := storage.Get(context.Background(), pathPatternConfig)
+			assert.NilError(t, err)
+			assert.Assert(t, is.Nil(entry))
+		})
+	}
+}
+
 func TestBackend_PathConfigBaseURLRequiresPrvKey(t *testing.T) {
 	t.Parallel()
 

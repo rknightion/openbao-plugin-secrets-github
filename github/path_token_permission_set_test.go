@@ -28,7 +28,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 
@@ -53,6 +53,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		_, err = b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -86,7 +87,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 
@@ -111,6 +112,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		r, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -160,7 +162,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 
 		b, storage := testBackend(t)
 
-		ts := httptest.NewServer(http.HandlerFunc(
+		ts := httptest.NewTLSServer(http.HandlerFunc(
 			func(w http.ResponseWriter, _ *http.Request) {
 				t.Helper()
 				w.WriteHeader(http.StatusUnprocessableEntity)
@@ -179,6 +181,7 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 			},
 		})
 		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
 
 		_, err = b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,

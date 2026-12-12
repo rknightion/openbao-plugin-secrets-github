@@ -4,17 +4,26 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/url"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 )
 
-const githubPublicAPI = "https://api.github.com"
+const (
+	githubPublicAPI      = "https://api.github.com"
+	envAllowInsecureHTTP = "OPENBAO_GITHUB_ALLOW_INSECURE_HTTP"
+)
 
 const (
 	errUnableToParsePrvKey  = Error("unable to parse private key")
 	errUnableToParseBaseURL = Error("unable to parse base URL")
+	errBaseURLMustUseHTTPS  = Error("base URL must use HTTPS")
+	errBaseURLMissingHost   = Error("base URL must include a host")
+	errInsecureBaseURLLocal = Error("insecure base URL must use a loopback host")
 	errFieldDataNil         = Error("field data passed for updating was nil")
 	errKeyNotPEMFormat      = Error("key is not a PEM formatted RSA private key")
 	errBaseURLNeedsPrvKey   = Error("prv_key must be provided when changing base_url")
@@ -47,7 +56,11 @@ func NewConfig() *Config {
 
 // Update updates the configuration from the given field data only when the data
 // is different.
-func (c *Config) Update(d *framework.FieldData) (bool, error) { //nolint:cyclop
+func (c *Config) Update(d *framework.FieldData) (bool, error) {
+	return c.update(d, false)
+}
+
+func (c *Config) update(d *framework.FieldData, allowInsecureHTTP bool) (bool, error) { //nolint:cyclop
 	if d == nil {
 		// NOTE: Use of the path framework ensures `d` is never nil.
 		return false, errFieldDataNil
@@ -62,7 +75,9 @@ func (c *Config) Update(d *framework.FieldData) (bool, error) { //nolint:cyclop
 	if baseURL, ok := d.GetOk(keyBaseURL); ok {
 		_, hasPrvKey := d.GetOk(keyPrvKey)
 
-		nv, err := validateBaseURLUpdate(baseURL.(string), next.BaseURL, next.PrvKey, hasPrvKey)
+		nv, err := validateBaseURLUpdate(
+			baseURL.(string), next.BaseURL, next.PrvKey, hasPrvKey, allowInsecureHTTP,
+		)
 		if err != nil {
 			return false, err
 		}
@@ -109,9 +124,9 @@ func (c *Config) Update(d *framework.FieldData) (bool, error) { //nolint:cyclop
 // without supplying prv_key when a private key is already configured.
 func validateBaseURLUpdate(
 	rawBaseURL, currentBaseURL, storedPrvKey string,
-	hasPrvKey bool,
+	hasPrvKey, allowInsecureHTTP bool,
 ) (string, error) {
-	nv, err := url.ParseRequestURI(rawBaseURL)
+	nv, err := parseBaseURL(rawBaseURL, allowInsecureHTTP)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", errUnableToParseBaseURL, err)
 	}
@@ -124,6 +139,52 @@ func validateBaseURLUpdate(
 	}
 
 	return nv.String(), nil
+}
+
+// parseBaseURL returns an absolute URL suitable for credential-bearing GitHub
+// API requests. Plaintext HTTP is limited to an explicit development mode.
+func parseBaseURL(rawBaseURL string, allowInsecureHTTP bool) (*url.URL, error) {
+	baseURL, err := url.ParseRequestURI(rawBaseURL)
+	if err != nil {
+		return nil, err
+	}
+
+	if baseURL.Hostname() == "" {
+		return nil, errBaseURLMissingHost
+	}
+
+	secure := strings.EqualFold(baseURL.Scheme, "https")
+	if !secure {
+		if !allowInsecureHTTP || !strings.EqualFold(baseURL.Scheme, "http") {
+			return nil, errBaseURLMustUseHTTPS
+		}
+
+		if !isLoopbackHost(baseURL.Hostname()) {
+			return nil, errInsecureBaseURLLocal
+		}
+	}
+
+	// URL schemes are case-insensitive, while net/http expects a canonical
+	// lower-case spelling when dispatching a request.
+	baseURL.Scheme = strings.ToLower(baseURL.Scheme)
+
+	return baseURL, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
+}
+
+func insecureHTTPAllowed() bool {
+	allowed, err := strconv.ParseBool(os.Getenv(envAllowInsecureHTTP))
+
+	return err == nil && allowed
 }
 
 func validatePrvKeyStr(k string) error {

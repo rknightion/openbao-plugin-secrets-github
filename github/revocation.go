@@ -11,8 +11,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Revoke will handle Vault lease revocations for GitHub tokens by sending a
-// token revocation request upstream to the configured GitHub.
+const (
+	errMissingRevocationURL = Error("missing token revocation URL")
+)
+
+// Revoke handles lease revocations by sending the token only to the GitHub
+// revocation URL recorded when the lease was issued.
 func (b *backend) Revoke(
 	ctx context.Context, req *logical.Request, d *framework.FieldData,
 ) (resp *logical.Response, retErr error) {
@@ -29,17 +33,25 @@ func (b *backend) Revoke(
 		}).Observe(duration.Seconds())
 	}(time.Now())
 
-	client, done, err := b.Client(ctx, req.Storage)
-	if err != nil {
-		return nil, err
-	}
-
-	defer done()
-
 	token, err := extractRevokeToken(req, d)
 	if err != nil {
 		return nil, err
 	}
+
+	if req == nil || req.Secret == nil {
+		return nil, errMissingRevocationURL
+	}
+
+	raw, _ := req.Secret.InternalData[keyRevocationURL].(string)
+	if raw == "" {
+		return nil, errMissingRevocationURL
+	}
+
+	client, err := newRevocationClient(raw, b.allowInsecureHTTP)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
 
 	return client.RevokeToken(ctx, token)
 }
