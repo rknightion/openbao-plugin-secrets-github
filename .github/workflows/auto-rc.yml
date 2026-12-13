@@ -57,7 +57,9 @@ jobs:
       # commit CI ran on — it races ahead on rapid pushes. head_sha is the
       # commit the triggering run actually tested.
       sha: ${{ github.event.workflow_run.head_sha }}
-      image-ref: ghcr.io/rknightion/openbao-plugin-secrets-github
+      # No image-ref: the reusable only uses it for a pull hint written as
+      # :${TAG#v}, while publish.yml pushes the tag with its leading v, so the
+      # hint would name a tag that does not exist.
 
   # Same image path a stable release takes, just with an RC tag. publish.yml's
   # own job scans the binaries with Trivy, pushes the image via
