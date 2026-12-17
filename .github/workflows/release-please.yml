@@ -40,7 +40,7 @@ jobs:
       # broker-connectivity-probe.yml to tell those apart.
       - name: Mint a scoped release token
         id: tok
-        uses: rknightion/.github/.github/actions/broker-token@14e57ecfd3c9af8d72aa93758da3414c589c6568 # v1.50.4
+        uses: rknightion/.github/.github/actions/broker-token@764a06c77ead4f5662e078952363377fe33f2746 # v1.50.5
         with:
           permission-set: release-please-openbao-plugin-secrets-github
           tailscale-client-id: ${{ secrets.TS_WIF_CLIENT_ID }}
