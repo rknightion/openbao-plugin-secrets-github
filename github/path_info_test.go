@@ -58,5 +58,6 @@ func TestBackend_PathInfoRead(t *testing.T) {
 	for k, v := range res.Data {
 		resData[k] = v.(string)
 	}
+	testInfo["build_version"] = "v1.0.0-comparator"
 	assert.DeepEqual(t, resData, testInfo)
 }
