@@ -14,6 +14,15 @@ or token material, tailnet address, JWT role name or ACL policy body in any issu
 with stdin from `/dev/null`. Engine layout, the `-X` injections and the two camden seams are in
 `AGENTS.md`.
 
+## Focused red proof
+
+Dispatch the pushed comparator and fix SHAs in parallel with the same selector. Check that the
+selected test fails as expected on the comparator and passes on the fix. Required PR checks still apply.
+
+```sh
+gh workflow run red-proof.yml --repo rknightion/openbao-plugin-secrets-github -f ref="$sha" -f package=./github -f run_pattern='^TestBackend_PathInfoRead$'
+```
+
 ## Queue
 
 - The queue is open issues labelled `ready`.
