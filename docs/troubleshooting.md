@@ -50,7 +50,8 @@ sidesteps name-matching entirely.
 **Cause.** The engine forwards GitHub's own response when the access-token or installations
 request itself fails — a revoked App installation, an App with insufficient granted permissions
 for what was requested, a rate limit, or a genuine GitHub outage all surface this way. The error
-includes GitHub's HTTP status and response body verbatim.
+includes GitHub's HTTP status and a sanitised, bounded response body; see the
+[API reference](reference/api.md#get-githubinstallations).
 
 **Fix.** Read the embedded GitHub response body — it names the actual problem (e.g. "This app is
 not installed" vs. a permissions mismatch vs. a rate-limit message) far more specifically than

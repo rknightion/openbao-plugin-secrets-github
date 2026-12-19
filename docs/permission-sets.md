@@ -20,8 +20,8 @@ bao write github/permissionset/ci-release \
     permissions=contents=write,pull_requests=write
 ```
 
-Or by installation ID directly, which avoids the extra GitHub round trip to resolve an
-organization name:
+Or by installation ID directly, which avoids the GitHub installations lookup when minting a
+token:
 
 ```sh
 bao write github/permissionset/ci-release \

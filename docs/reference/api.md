@@ -73,7 +73,7 @@ Removes the stored configuration and invalidates the cached GitHub client. No re
 
 ## `GET /github/installations`
 
-Lists every GitHub App installation associated with the configured App. Requires normal OpenBao
+Lists GitHub App installations associated with the configured App. Requires normal OpenBao
 authentication and policy authorization (unlike `github/info` and `github/metrics`, it is not
 unauthenticated). Only `GET` (`bao read`) is supported.
 
@@ -81,12 +81,18 @@ unauthenticated). Only `GET` (`bao read`) is supported.
 
 **Response:** a map of GitHub account or organization login names (`account.login`, string) to their
 numeric App installation IDs (`id`, int). The engine follows GitHub `Link` (`rel="next"`)
-pagination headers automatically and combines all pages into a single response.
+pagination headers automatically and combines the pages into a single response. The lookup also
+runs when you request a token using `org_name`.
+
+The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
+33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
+16384 bytes. Repeated page URLs are rejected. Pagination links and redirects must stay on the
+configured API origin and within its base path.
 
 **Errors:** returns an error if the engine is unconfigured or client initialisation fails, if reading
 config from storage fails, or if GitHub's `GET /app/installations` API call fails, returns
-undecodable JSON, or returns a non-2xx status (in which case GitHub's HTTP status and response body
-are included verbatim).
+undecodable JSON, or returns a non-2xx status. For a non-2xx response, the error includes the HTTP
+status and a sanitised response body, limited to 16384 bytes and marked `[truncated]` if longer.
 
 ## `POST /github/token`
 
@@ -99,7 +105,7 @@ fresh token just as a write does, regardless of HTTP verb.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `installation_id` | int | one of `installation_id`/`org_name` | The App installation ID to mint against. Takes precedence over `org_name` if both are set. |
-| `org_name` | string | one of `installation_id`/`org_name` | Organization name the App is installed into. Resolved to an installation ID via one extra GitHub API round trip (case-insensitive match). |
+| `org_name` | string | one of `installation_id`/`org_name` | Organisation name the App is installed into. Resolved to an installation ID via the paginated installations lookup (case-insensitive match). |
 | `repositories` | comma-separated string list | no | Repository names (short names, not `owner/repo`) to scope the token to, within the resolved installation. |
 | `repository_ids` | comma-separated int list | no | Repository IDs to scope the token to, within the resolved installation. |
 | `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://developer.github.com/v3/apps/permissions). |
@@ -125,6 +131,11 @@ for the full upstream shape), plus:
 
 If `exclude_repository_metadata` is set on the engine config, `repositories` in the response is
 reduced to bare names rather than full repository objects.
+
+A token response exceeding 8388608 bytes is rejected. GitHub may have created a token, but no
+OpenBao lease is issued for the rejected response. A response with a missing, invalid or expired
+`expires_at` is also rejected; the engine attempts to revoke the token. GitHub API errors use the
+same sanitised, bounded response body described under [`github/installations`](#get-githubinstallations).
 
 **Lease:** the response carries an OpenBao lease whose TTL is computed from GitHub's `expires_at`
 (time remaining until expiry at the moment of the call). Revoking the lease
@@ -160,7 +171,8 @@ Removes the stored permission set.
 
 Lists the names of every stored permission set (`bao list github/permissionsets`).
 
-**Parameters:** none.
+**Parameters:** optional query fields `after` (list entries after this name, which need not exist)
+and `limit` (maximum number of entries to return).
 
 **Response:** a `keys` array of permission set names.
 
