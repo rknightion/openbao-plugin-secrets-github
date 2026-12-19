@@ -59,8 +59,8 @@ With just an installation ID:
 bao read github/token installation_id=87654321
 ```
 
-Or by organization name (costs one extra round trip to GitHub to resolve the installation ID —
-prefer `installation_id` when you already have it):
+Or by organisation name (this requires a paginated GitHub installations lookup to resolve the
+installation ID - prefer `installation_id` when you already have it):
 
 ```sh
 bao read github/token org_name=my-org

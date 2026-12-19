@@ -7,8 +7,8 @@ description: Every field on the openbao-plugin-secrets-github config endpoint, i
 
 The engine has exactly one piece of configuration state, written and read at `github/config`
 (adjust the path prefix if you mounted the engine somewhere other than `github`). There is no
-environment-variable layer and no separate config file — everything is set through this one
-OpenBao path.
+separate config file. A process-level development override is described in
+[Security](security.md#configuration-write-validation).
 
 ## `github/config`
 
