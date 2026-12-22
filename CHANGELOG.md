@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.0...v0.2.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* tag the image index with the linux/arm64 v8 variant ([#272](https://github.com/rknightion/openbao-plugin-secrets-github/issues/272)) ([21840b3](https://github.com/rknightion/openbao-plugin-secrets-github/commit/21840b33ae48def2a2c406889f23755ae1af61a9))
+
 ## [0.2.0](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.1.7...v0.2.0) (2026-12-12)
 
 
