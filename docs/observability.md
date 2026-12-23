@@ -1,6 +1,8 @@
 ---
 title: Observability
 description: The shipped Prometheus metrics and Grafana dashboard, and how to import them.
+kind: reference
+reader: operator
 ---
 
 # Observability

@@ -1,6 +1,8 @@
 ---
 title: Getting Started
 description: Register the plugin, configure a GitHub App, and mint your first installation token.
+kind: guide
+reader: operator
 ---
 
 # Getting Started

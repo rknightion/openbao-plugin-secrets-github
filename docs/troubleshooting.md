@@ -1,6 +1,8 @@
 ---
 title: Troubleshooting
 description: Common openbao-plugin-secrets-github failure modes and how to diagnose them.
+kind: guide
+reader: operator
 ---
 
 # Troubleshooting

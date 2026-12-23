@@ -1,6 +1,8 @@
 ---
 title: Security
 description: The threat model behind openbao-plugin-secrets-github, what a compromised client can and cannot do, and token lifetimes.
+kind: explanation
+reader: operator
 ---
 
 # Security

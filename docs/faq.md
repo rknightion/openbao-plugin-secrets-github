@@ -1,6 +1,8 @@
 ---
 title: FAQ
 description: Answers about OpenBao and Vault compatibility, GitHub App tokens, permissions, leases, revocation, and migration.
+kind: explanation
+reader: operator
 ---
 
 # FAQ
