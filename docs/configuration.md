@@ -1,6 +1,8 @@
 ---
 title: Configuration
 description: Every field on the openbao-plugin-secrets-github config endpoint, its type, default, and validation behaviour.
+kind: reference
+reader: operator
 ---
 
 # Configuration

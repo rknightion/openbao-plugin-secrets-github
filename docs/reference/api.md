@@ -1,6 +1,8 @@
 ---
 title: API Reference
 description: Every path openbao-plugin-secrets-github exposes, its parameters, and its response shape.
+kind: reference
+reader: operator
 ---
 
 # API Reference
@@ -108,7 +110,7 @@ fresh token just as a write does, regardless of HTTP verb.
 | `org_name` | string | one of `installation_id`/`org_name` | Organisation name the App is installed into. Resolved to an installation ID via the paginated installations lookup (case-insensitive match). |
 | `repositories` | comma-separated string list | no | Repository names (short names, not `owner/repo`) to scope the token to, within the resolved installation. |
 | `repository_ids` | comma-separated int list | no | Repository IDs to scope the token to, within the resolved installation. |
-| `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://developer.github.com/v3/apps/permissions). |
+| `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps). |
 
 At least one of `installation_id` or `org_name` is required; omitting both returns an error
 response (not an OpenBao-level 400 — a `logical.ErrorResponse`).

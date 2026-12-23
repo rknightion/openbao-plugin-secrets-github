@@ -1,6 +1,8 @@
 ---
 title: Permission Sets
 description: Fix a token's installation, repositories and permissions server-side so a caller cannot widen its own scope.
+kind: guide
+reader: operator
 ---
 
 # Permission Sets

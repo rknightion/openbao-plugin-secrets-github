@@ -1,6 +1,8 @@
 ---
 title: Installation
 description: Build the plugin binary or pull the container image, and register it with OpenBao.
+kind: guide
+reader: operator
 ---
 
 # Installation
