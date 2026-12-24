@@ -8,7 +8,7 @@ golangci_lint_version := "2.15.0"
 govulncheck_version := "1.10.0"
 
 # renovate: datasource=go depName=golang.org/x/tools
-goimports_version := "0.53.0"
+goimports_version := "0.54.0"
 
 # renovate: datasource=github-releases depName=openbao/openbao
 bao_version := "2.7.3"
