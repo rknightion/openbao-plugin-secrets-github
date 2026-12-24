@@ -133,7 +133,7 @@ func (b *backend) Config(ctx context.Context, s logical.Storage) (*Config, error
 
 	entry, err := s.Get(ctx, pathPatternConfig)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errConfRetrieval, err)
+		return nil, fmt.Errorf("%w: %w", errConfRetrieval, err)
 	}
 
 	if entry == nil || len(entry.Value) == 0 {
@@ -141,7 +141,7 @@ func (b *backend) Config(ctx context.Context, s logical.Storage) (*Config, error
 	}
 
 	if err = entry.DecodeJSON(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", errConfUnmarshal, err)
+		return nil, fmt.Errorf("%w: %w", errConfUnmarshal, err)
 	}
 
 	return c, nil
@@ -192,7 +192,7 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
 
 	client, err := newClient(config, b.allowInsecureHTTP)
 	if err != nil {
-		return fmt.Errorf("%s: %w", errClientCreate, err)
+		return fmt.Errorf("%w: %w", errClientCreate, err)
 	}
 
 	b.client = client

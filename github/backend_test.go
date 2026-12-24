@@ -337,7 +337,7 @@ func TestBackend_Client(t *testing.T) {
 		ctx := context.Background()
 
 		b, storage := testBackend(t)
-		assert.Assert(t, b.Backend.Clean != nil)
+		assert.Assert(t, b.Clean != nil)
 
 		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
 			AppID:   testAppID1,
@@ -903,7 +903,7 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 		t.Parallel()
 
 		b, _ := testBackend(t)
-		assert.Assert(t, b.Backend.Clean != nil)
+		assert.Assert(t, b.Clean != nil)
 
 		b.Cleanup(context.Background())
 
@@ -940,7 +940,7 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 			ts := newConnTrackingServer(t)
 			b, storage := testBackend(t)
 
-			assert.Assert(t, b.Backend.Clean != nil)
+			assert.Assert(t, b.Clean != nil)
 
 			entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
 				AppID:   testAppID1,
@@ -985,7 +985,7 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 			ctx := context.Background()
 			b, storage := testBackend(t)
 
-			assert.Assert(t, b.Backend.Clean != nil)
+			assert.Assert(t, b.Clean != nil)
 
 			entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
 				AppID:   testAppID1,

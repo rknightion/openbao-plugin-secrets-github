@@ -137,11 +137,11 @@ func (b *backend) pathConfigWrite(
 
 		if entry, err = logical.StorageEntryJSON(pathPatternConfig, c); err != nil {
 			// NOTE: Failure scenario cannot happen.
-			return nil, fmt.Errorf("%s: %w", errConfMarshal, err)
+			return nil, fmt.Errorf("%w: %w", errConfMarshal, err)
 		}
 
 		if err = req.Storage.Put(ctx, entry); err != nil {
-			return nil, fmt.Errorf("%s: %w", errConfPersist, err)
+			return nil, fmt.Errorf("%w: %w", errConfPersist, err)
 		}
 
 		// Invalidate existing client so it reads the new configuration.
@@ -158,7 +158,7 @@ func (b *backend) pathConfigDelete(
 	_ *framework.FieldData,
 ) (*logical.Response, error) {
 	if err := req.Storage.Delete(ctx, pathPatternConfig); err != nil {
-		return nil, fmt.Errorf("%s: %w", errConfDelete, err)
+		return nil, fmt.Errorf("%w: %w", errConfDelete, err)
 	}
 
 	// Invalidate existing client so it reads the new configuration.
@@ -177,7 +177,7 @@ func (b *backend) pathConfigExistenceCheck(
 ) (bool, error) {
 	entry, err := req.Storage.Get(ctx, pathPatternConfig)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", errConfRetrieval, err)
+		return false, fmt.Errorf("%w: %w", errConfRetrieval, err)
 	}
 
 	return entry != nil && len(entry.Value) > 0, nil
