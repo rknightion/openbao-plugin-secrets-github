@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,20 @@ import (
 
 	is "gotest.tools/v3/assert/cmp"
 )
+
+type failKeyGetStorage struct {
+	logical.Storage
+	failKey string
+	err     error
+}
+
+func (s *failKeyGetStorage) Get(ctx context.Context, key string) (*logical.StorageEntry, error) {
+	if key == s.failKey {
+		return nil, s.err
+	}
+
+	return s.Storage.Get(ctx, key)
+}
 
 func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) {
 	t.Helper()
@@ -138,10 +153,27 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 	t.Run("FailedClient", func(t *testing.T) {
 		t.Parallel()
 
-		b, storage := testBackend(t, failVerbRead)
+		ctx := context.Background()
+		b, storage := testBackend(t)
 
-		r, err := b.HandleRequest(context.Background(), &logical.Request{
+		_, err := b.HandleRequest(ctx, &logical.Request{
 			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
+		})
+		assert.NilError(t, err)
+
+		failConfigStorage := &failKeyGetStorage{
+			Storage: storage,
+			failKey: pathPatternConfig,
+			err:     errors.New("config get failed"),
+		}
+
+		r, err := b.HandleRequest(ctx, &logical.Request{
+			Storage:   failConfigStorage,
 			Operation: op,
 			Path:      fmt.Sprintf("%s/foo", pathPatternToken),
 		})

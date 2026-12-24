@@ -184,6 +184,50 @@ func TestConfig_Update(t *testing.T) {
 			err:     errBaseURLMissingHost,
 		},
 		{
+			name: "BaseURLUserInfo",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyBaseURL: "https://example-user@github.example.com/api/v3",
+				},
+			},
+			changed: false,
+			err:     errBaseURLHasUserInfo,
+		},
+		{
+			name: "AppIDZero",
+			new: &Config{
+				AppID: testAppID1,
+			},
+			exp: &Config{
+				AppID: testAppID1,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyAppID: 0,
+				},
+			},
+			changed: false,
+			err:     errAppIDMustBePositive,
+		},
+		{
+			name: "AppIDNegative",
+			new: &Config{
+				AppID: testAppID1,
+			},
+			exp: &Config{
+				AppID: testAppID1,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyAppID: -5,
+				},
+			},
+			changed: false,
+			err:     errAppIDMustBePositive,
+		},
+		{
 			name: "BaseURLCanonicalizesHTTPSScheme",
 			new:  &Config{},
 			exp: &Config{

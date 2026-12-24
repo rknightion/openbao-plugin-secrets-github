@@ -88,17 +88,17 @@ func (b *backend) pathTokenWrite(
 	req *logical.Request,
 	d *framework.FieldData,
 ) (*logical.Response, error) {
+	tokReq, err := parseTokenRequest(d)
+	if err != nil {
+		return logical.ErrorResponse(err.Error()), nil
+	}
+
 	client, done, err := b.Client(ctx, req.Storage)
 	if err != nil {
 		return nil, err
 	}
 
 	defer done()
-
-	tokReq, err := parseTokenRequest(d)
-	if err != nil {
-		return logical.ErrorResponse(err.Error()), nil
-	}
 
 	return b.mintToken(ctx, client, tokReq)
 }

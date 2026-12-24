@@ -18,13 +18,44 @@ copy-paste, or a non-key file entirely will fail this check.
 settings page. When passing it on the CLI, use `prv_key=@path/to/key.pem` so the file's bytes are
 read directly rather than retyped or re-escaped.
 
+## Config write rejected: "app_id must be a positive integer"
+
+**Cause.** `github/config` received an explicit `app_id` of `0` or a negative integer. The write
+returns HTTP 400 and leaves the stored configuration unchanged.
+
+**Fix.** Supply your GitHub App's positive numeric Application ID, or omit `app_id` when performing
+a partial update of other fields.
+
 ## Config write rejected: "unable to parse base URL"
 
-**Cause.** `base_url` must be an absolute HTTPS URL with a non-empty host. Plaintext HTTP, a bare
-hostname, a relative path, a hostless URL, or a malformed scheme is rejected before persistence.
+**Cause.** `base_url` must be an absolute HTTPS URL with a non-empty host and no user information.
+Plaintext HTTP, a bare hostname, a relative path, a hostless URL, embedded userinfo
+(`base URL must not include user information`), or a malformed scheme is rejected with HTTP 400
+before persistence. Embedded credentials are never repeated in the error message.
 
-**Fix.** Supply a full base URL, e.g. `https://github.example.com/api/v3` for GitHub Enterprise
-Server, or omit the field entirely to use the public GitHub API default.
+**Fix.** Supply a full HTTPS base URL without embedded userinfo, e.g.
+`https://github.example.com/api/v3` for GitHub Enterprise Server, or omit the field entirely to use
+the public GitHub API default.
+
+## Request fails with 400: "github/config is not configured"
+
+**Cause.** `github/token`, `github/token/:permissionset`, or `github/installations` was called
+while `app_id`, `prv_key`, or both were missing from `github/config` (for example on a new mount,
+after `bao delete github/config`, or halfway through a staged configuration). The HTTP 400 error
+starts with `failed to create an authenticated GitHub client` and names the missing fields.
+
+**Fix.** Write the missing `app_id` and `prv_key` fields to `github/config` and retry. Check
+`bao read github/config` to confirm `app_id` is positive and `prv_key` shows `<configured>`.
+
+## Request rejected: "installation_id must not be negative"
+
+**Cause.** A request to `github/token` or `github/permissionset/:name` supplied a negative
+`installation_id`. Negative values are rejected with HTTP 400 even when `org_name` is also set, and
+nothing is stored or sent to GitHub.
+
+**Fix.** Supply a positive numeric installation ID, or omit `installation_id` and supply
+`org_name` instead. Use `GET /github/installations` to look up valid installation IDs for the
+configured App.
 
 ## Write rejected: "unknown field" / "unknown fields"
 

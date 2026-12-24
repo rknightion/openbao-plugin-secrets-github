@@ -53,8 +53,14 @@ type backend struct {
 	// and hands its release to the caller; clean acquires the write lock so
 	// plugin unload waits for active calls to finish.
 	//
-	// Lock order: callLock before clientLock.
+	// Lock order: callLock before clientLock; configLock before clientLock.
+	// callLock and configLock are never held together.
 	callLock sync.RWMutex
+
+	// configLock serialises config writes and deletes from the initial storage
+	// read through storage persistence/deletion and client invalidation so
+	// concurrent partial updates cannot overwrite each other.
+	configLock sync.Mutex
 
 	// Shared transport for lease revocation so connections are reused across
 	// revocations while keeping URLs and redirect checks lease-bound.
@@ -254,6 +260,10 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) (*clientE
 		return nil, err
 	}
 
+	if err := validateConfigured(config); err != nil {
+		return nil, err
+	}
+
 	client, err := newClient(config, b.allowInsecureHTTP)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errClientCreate, err)
@@ -271,4 +281,27 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) (*clientE
 	)
 
 	return entry, nil
+}
+
+func validateConfigured(config *Config) error {
+	var missing []string
+	if config.AppID <= 0 {
+		missing = append(missing, keyAppID)
+	}
+
+	if strings.TrimSpace(config.PrvKey) == "" {
+		missing = append(missing, keyPrvKey)
+	}
+
+	if len(missing) == 0 {
+		return nil
+	}
+
+	// Return logical.CodedError unwrapped: the OpenBao SDK plugin RPC layer
+	// detects logical.HTTPCodedError via a direct type switch, so wrapping
+	// would turn this back into HTTP 500 over plugin IPC.
+	return logical.CodedError(
+		http.StatusBadRequest,
+		fmt.Sprintf("%s: github/config is not configured (missing %s)", errClientCreate, strings.Join(missing, ", ")),
+	)
 }
