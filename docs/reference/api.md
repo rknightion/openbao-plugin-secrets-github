@@ -61,7 +61,9 @@ defaults, and validation rules.
 | `base_url` | string | no |
 | `exclude_repository_metadata` | bool | no |
 
-Returns no response body on success. `CREATE` and `UPDATE` are equivalent.
+Returns no response body on success. `CREATE` and `UPDATE` are equivalent. Writing `app_id` of
+`0` or less, or a `base_url` containing user information, returns HTTP 400 and leaves the stored
+configuration unchanged (see [Validation](../configuration.md#validation)).
 
 ### `GET /github/config` (read)
 
@@ -91,7 +93,8 @@ The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per
 16384 bytes. Repeated page URLs are rejected. Pagination links and redirects must stay on the
 configured API origin and within its base path.
 
-**Errors:** returns an error if the engine is unconfigured or client initialisation fails, if reading
+**Errors:** returns HTTP 400 naming the missing fields if `github/config` is not configured
+(missing `app_id`, `prv_key`, or both). Returns an error if client initialisation fails, if reading
 config from storage fails, or if GitHub's `GET /app/installations` API call fails, returns
 undecodable JSON, or returns a non-2xx status. For a non-2xx response, the error includes the HTTP
 status and a sanitised response body, limited to 16384 bytes and marked `[truncated]` if longer.
@@ -112,13 +115,20 @@ fresh token just as a write does, regardless of HTTP verb.
 | `repository_ids` | comma-separated int list | no | Repository IDs to scope the token to, within the resolved installation. |
 | `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps). |
 
-At least one of `installation_id` or `org_name` is required; omitting both returns an error
-response (not an OpenBao-level 400 — a `logical.ErrorResponse`).
+At least one of `installation_id` or `org_name` is required; omitting both returns an HTTP 400
+error response (`installation_id or org_name is a required parameter`). A negative
+`installation_id` is rejected with HTTP 400 (`installation_id must not be negative`), even when
+`org_name` is also set, and nothing is sent to GitHub.
 
 `repositories`, `repository_ids`, and `permissions` are optional: omit a field to leave that
 dimension unconstrained. Passing an explicit empty value (`[]`, `{}`, `""`, or `null`) returns an
 HTTP 400 error response rather than minting an unconstrained token, because GitHub treats a missing
 constraint as full installation access and OpenBao policy `allowed_parameters` permits empty lists.
+
+Input validation runs before the GitHub client is initialised, so invalid requests return the same
+HTTP 400 error even when `github/config` is not configured. Once input is valid, calling this
+endpoint while `app_id` or `prv_key` is missing from `github/config` returns HTTP 400 naming the
+missing fields.
 
 **Response fields:** the GitHub installation access token API response (`token`, `expires_at`,
 `permissions`, `repositories`, etc. — see
@@ -155,9 +165,11 @@ Same field set as `github/token` above (`installation_id`, `org_name`, `reposito
 `repository_ids`, `permissions`), stored under `:name` rather than used immediately. `CREATE` and
 `UPDATE` are equivalent — writing an existing name overwrites the stored request.
 
-Passing an explicit empty value (`[]`, `{}`, `""`, or `null`) for `repositories`, `repository_ids`,
-or `permissions` returns an HTTP 400 error response without saving the permission set; omit a
-constraint field to leave it unconstrained.
+Passing a negative `installation_id` returns HTTP 400 (`installation_id must not be negative`)
+without saving the permission set, even when `org_name` is also set. Passing an explicit empty
+value (`[]`, `{}`, `""`, or `null`) for `repositories`, `repository_ids`, or `permissions` returns
+an HTTP 400 error response without saving the permission set; omit a constraint field to leave it
+unconstrained.
 
 ### `GET /github/permissionset/:name` (read)
 
@@ -189,8 +201,11 @@ parameters accepted; the request always comes from what was stored under `:permi
 |---|---|---|
 | `permissionset` | string (path segment) | yes |
 
-Requesting a `:permissionset` that does not exist returns an error response naming the missing
-set. Response shape is identical to `github/token` above.
+Requesting a `:permissionset` that does not exist returns HTTP 400 naming the missing set. The
+permission set lookup runs before client initialisation, so an unknown permission set returns the
+same HTTP 400 even when `github/config` is not configured. When the permission set exists but
+`app_id` or `prv_key` is missing from `github/config`, the endpoint returns HTTP 400 naming the
+missing fields. Response shape is identical to `github/token` above.
 
 ## Revocation (secret type `github_token`)
 

@@ -66,13 +66,6 @@ func (b *backend) pathTokenPermissionSetWrite(
 	req *logical.Request,
 	d *framework.FieldData,
 ) (*logical.Response, error) {
-	client, done, err := b.Client(ctx, req.Storage)
-	if err != nil {
-		return nil, err
-	}
-
-	defer done()
-
 	psName := d.Get("permissionset").(string)
 
 	ps, err := getPermissionSet(ctx, psName, req.Storage)
@@ -83,6 +76,13 @@ func (b *backend) pathTokenPermissionSetWrite(
 	if ps == nil {
 		return logical.ErrorResponse("permission set '%s' does not exist", psName), nil
 	}
+
+	client, done, err := b.Client(ctx, req.Storage)
+	if err != nil {
+		return nil, err
+	}
+
+	defer done()
 
 	return b.mintToken(ctx, client, ps.TokenRequest)
 }

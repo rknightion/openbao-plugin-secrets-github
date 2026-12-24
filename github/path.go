@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	errUnknownField    = Error("unknown field")
-	errUnknownFields   = Error("unknown fields")
-	errEmptyConstraint = Error("cannot be empty")
+	errUnknownField      = Error("unknown field")
+	errUnknownFields     = Error("unknown fields")
+	errEmptyConstraint   = Error("cannot be empty")
+	errNegativeInstallID = Error("installation_id must not be negative")
 )
 
 // withFieldValidator wraps an OperationFunc and validates the user-supplied
@@ -125,6 +126,10 @@ func parseTokenRequest(d *framework.FieldData) (*tokenRequest, error) {
 	tokReq := &tokenRequest{
 		InstallationID: d.Get(keyInstallationID).(int),
 		OrgName:        d.Get(keyOrgName).(string),
+	}
+
+	if tokReq.InstallationID < 0 {
+		return nil, errNegativeInstallID
 	}
 
 	if tokReq.InstallationID == 0 && tokReq.OrgName == "" {

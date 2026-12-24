@@ -3,6 +3,7 @@ package github
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -23,7 +24,9 @@ const (
 	errUnableToParseBaseURL = Error("unable to parse base URL")
 	errBaseURLMustUseHTTPS  = Error("base URL must use HTTPS")
 	errBaseURLMissingHost   = Error("base URL must include a host")
+	errBaseURLHasUserInfo   = Error("base URL must not include user information")
 	errInsecureBaseURLLocal = Error("insecure base URL must use a loopback host")
+	errAppIDMustBePositive  = Error("app_id must be a positive integer")
 	errFieldDataNil         = Error("field data passed for updating was nil")
 	errKeyNotPEMFormat      = Error("key is not a PEM formatted RSA private key")
 	errBaseURLNeedsPrvKey   = Error("prv_key must be provided when changing base_url")
@@ -100,7 +103,12 @@ func (c *Config) update(d *framework.FieldData, allowInsecureHTTP bool) (bool, e
 	}
 
 	if appID, ok := d.GetOk(keyAppID); ok {
-		if nv := appID.(int); next.AppID != nv {
+		nv := appID.(int)
+		if nv <= 0 {
+			return false, errAppIDMustBePositive
+		}
+
+		if next.AppID != nv {
 			next.AppID = nv
 			changed = true
 		}
@@ -146,7 +154,18 @@ func validateBaseURLUpdate(
 func parseBaseURL(rawBaseURL string, allowInsecureHTTP bool) (*url.URL, error) {
 	baseURL, err := url.ParseRequestURI(rawBaseURL)
 	if err != nil {
+		// Strip *url.Error.URL so malformed URLs containing userinfo never
+		// repeat credentials in error messages.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			return nil, fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
+		}
+
 		return nil, err
+	}
+
+	if baseURL.User != nil {
+		return nil, errBaseURLHasUserInfo
 	}
 
 	if baseURL.Hostname() == "" {

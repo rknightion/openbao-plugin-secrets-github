@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -120,6 +121,9 @@ func (b *backend) pathConfigWrite(
 	req *logical.Request,
 	d *framework.FieldData,
 ) (*logical.Response, error) {
+	b.configLock.Lock()
+	defer b.configLock.Unlock()
+
 	c, err := b.Config(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -128,7 +132,7 @@ func (b *backend) pathConfigWrite(
 	// Update the configuration.
 	changed, err := c.update(d, b.allowInsecureHTTP)
 	if err != nil {
-		return nil, logical.CodedError(400, err.Error())
+		return nil, logical.CodedError(http.StatusBadRequest, err.Error())
 	}
 
 	// Persist only if changed.
@@ -157,6 +161,9 @@ func (b *backend) pathConfigDelete(
 	req *logical.Request,
 	_ *framework.FieldData,
 ) (*logical.Response, error) {
+	b.configLock.Lock()
+	defer b.configLock.Unlock()
+
 	if err := req.Storage.Delete(ctx, pathPatternConfig); err != nil {
 		return nil, fmt.Errorf("%w: %w", errConfDelete, err)
 	}

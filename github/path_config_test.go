@@ -7,13 +7,31 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
+	"github.com/openbao/openbao/sdk/v2/plugin/pb"
 	"gotest.tools/v3/assert"
 
 	is "gotest.tools/v3/assert/cmp"
 )
+
+func assertUnwrappedCodedError(t *testing.T, err error, wantCode int) {
+	t.Helper()
+
+	var codedErr logical.HTTPCodedError
+	assert.Assert(t, errors.As(err, &codedErr), "expected logical.HTTPCodedError, got %T: %v", err, err)
+	assert.Equal(t, codedErr.Code(), wantCode)
+
+	// Verify the error survives the OpenBao SDK plugin RPC translator, which
+	// detects logical.HTTPCodedError via a direct type switch rather than errors.As.
+	protoErr := pb.ErrToProtoErr(err)
+	assert.Equal(t, protoErr.ErrType, pb.ErrTypeCodedError)
+	assert.Equal(t, protoErr.ErrCode, int64(wantCode))
+}
 
 func TestBackend_PathConfigSchema(t *testing.T) {
 	t.Parallel()
@@ -723,10 +741,7 @@ func TestBackend_ConfigAndInputValidation(t *testing.T) {
 				if tc.wantErr {
 					assert.Assert(t, err != nil)
 					assert.ErrorContains(t, err, keyAppID)
-
-					codedErr, ok := err.(logical.HTTPCodedError)
-					assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
-					assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+					assertUnwrappedCodedError(t, err, http.StatusBadRequest)
 				} else {
 					assert.NilError(t, err)
 				}
@@ -827,10 +842,7 @@ func TestBackend_ConfigAndInputValidation(t *testing.T) {
 				})
 				assert.Assert(t, is.Nil(resp))
 				assert.Assert(t, err != nil)
-
-				codedErr, ok := err.(logical.HTTPCodedError)
-				assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
-				assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+				assertUnwrappedCodedError(t, err, http.StatusBadRequest)
 
 				for _, secret := range tc.secrets {
 					assert.Assert(t, !strings.Contains(err.Error(), secret), "error leaked credential %q: %v", secret, err)
@@ -947,12 +959,7 @@ func TestBackend_ConfigAndInputValidation(t *testing.T) {
 					})
 					assert.Assert(t, is.Nil(resp))
 					assert.Assert(t, err != nil)
-
-					// Must be an unwrapped logical.HTTPCodedError so the SDK's
-					// plugin RPC type switch preserves HTTP 400 in OpenBao.
-					codedErr, ok := err.(logical.HTTPCodedError)
-					assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
-					assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+					assertUnwrappedCodedError(t, err, http.StatusBadRequest)
 
 					msg := err.Error()
 					assert.Assert(t, strings.HasPrefix(msg, errClientCreate.Error()), "got: %s", msg)
@@ -1229,5 +1236,245 @@ func TestBackend_ConfigAndInputValidation(t *testing.T) {
 				})
 			}
 		})
+	})
+}
+
+func TestBackend_PathConfigConcurrentMutations(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ConcurrentPartialUpdatesPreserveBothFields", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		b, storage := testBackend(t)
+
+		_, err := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: testBaseURLValid,
+			},
+		})
+		assert.NilError(t, err)
+
+		var getCalls atomic.Int32
+		firstReadDone := make(chan struct{})
+		releaseFirst := make(chan struct{})
+
+		wrapped := &hookStorage{
+			Storage: storage,
+			onGet: func(_ context.Context, key string) {
+				if key == pathPatternConfig && getCalls.Add(1) == 1 {
+					close(firstReadDone)
+					<-releaseFirst
+				}
+			},
+		}
+
+		firstErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(ctx, &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyAppID: testAppID2,
+				},
+			})
+			firstErrCh <- reqErr
+		}()
+
+		<-firstReadDone
+
+		secondErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(ctx, &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyExcludeRepositoryMetadata: true,
+				},
+			})
+			secondErrCh <- reqErr
+		}()
+
+		var (
+			secondErr           error
+			secondFinishedEarly bool
+		)
+		select {
+		case secondErr = <-secondErrCh:
+			secondFinishedEarly = true
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+
+		assert.NilError(t, <-firstErrCh)
+		if !secondFinishedEarly {
+			secondErr = <-secondErrCh
+		}
+		assert.NilError(t, secondErr)
+		assert.Assert(t, !secondFinishedEarly)
+
+		stored, err := b.Config(ctx, storage)
+		assert.NilError(t, err)
+		assert.DeepEqual(t, stored, &Config{
+			AppID:                     testAppID2,
+			PrvKey:                    testPrvKeyValid,
+			BaseURL:                   testBaseURLValid,
+			ExcludeRepositoryMetadata: true,
+		})
+	})
+
+	t.Run("ConcurrentUpdateAndDeleteSerialize", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		b, storage := testBackend(t)
+
+		_, err := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: testBaseURLValid,
+			},
+		})
+		assert.NilError(t, err)
+
+		var getCalls atomic.Int32
+		firstReadDone := make(chan struct{})
+		releaseFirst := make(chan struct{})
+
+		wrapped := &hookStorage{
+			Storage: storage,
+			onGet: func(_ context.Context, key string) {
+				if key == pathPatternConfig && getCalls.Add(1) == 1 {
+					close(firstReadDone)
+					<-releaseFirst
+				}
+			},
+		}
+
+		updateErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(ctx, &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.UpdateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyAppID: testAppID2,
+				},
+			})
+			updateErrCh <- reqErr
+		}()
+
+		<-firstReadDone
+
+		deleteErrCh := make(chan error, 1)
+		go func() {
+			_, reqErr := b.HandleRequest(ctx, &logical.Request{
+				Storage:   wrapped,
+				Operation: logical.DeleteOperation,
+				Path:      pathPatternConfig,
+			})
+			deleteErrCh <- reqErr
+		}()
+
+		var (
+			deleteErr           error
+			deleteFinishedEarly bool
+		)
+		select {
+		case deleteErr = <-deleteErrCh:
+			deleteFinishedEarly = true
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseFirst)
+
+		assert.NilError(t, <-updateErrCh)
+		if !deleteFinishedEarly {
+			deleteErr = <-deleteErrCh
+		}
+		assert.NilError(t, deleteErr)
+		assert.Assert(t, !deleteFinishedEarly)
+
+		stored, err := b.Config(ctx, storage)
+		assert.NilError(t, err)
+		assert.DeepEqual(t, stored, NewConfig())
+	})
+
+	t.Run("ConcurrentPartialUpdatesStress", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+
+		for range 50 {
+			b, storage := testBackend(t)
+
+			_, err := b.HandleRequest(ctx, &logical.Request{
+				Storage:   storage,
+				Operation: logical.CreateOperation,
+				Path:      pathPatternConfig,
+				Data: map[string]any{
+					keyAppID:   testAppID1,
+					keyPrvKey:  testPrvKeyValid,
+					keyBaseURL: testBaseURLValid,
+				},
+			})
+			assert.NilError(t, err)
+
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(2)
+
+			go func() {
+				defer wg.Done()
+				<-start
+				_, reqErr := b.HandleRequest(ctx, &logical.Request{
+					Storage:   storage,
+					Operation: logical.UpdateOperation,
+					Path:      pathPatternConfig,
+					Data: map[string]any{
+						keyAppID: testAppID2,
+					},
+				})
+				assert.Check(t, reqErr)
+			}()
+
+			go func() {
+				defer wg.Done()
+				<-start
+				_, reqErr := b.HandleRequest(ctx, &logical.Request{
+					Storage:   storage,
+					Operation: logical.UpdateOperation,
+					Path:      pathPatternConfig,
+					Data: map[string]any{
+						keyExcludeRepositoryMetadata: true,
+					},
+				})
+				assert.Check(t, reqErr)
+			}()
+
+			close(start)
+			wg.Wait()
+
+			stored, err := b.Config(ctx, storage)
+			assert.NilError(t, err)
+			assert.DeepEqual(t, stored, &Config{
+				AppID:                     testAppID2,
+				PrvKey:                    testPrvKeyValid,
+				BaseURL:                   testBaseURLValid,
+				ExcludeRepositoryMetadata: true,
+			})
+		}
 	})
 }

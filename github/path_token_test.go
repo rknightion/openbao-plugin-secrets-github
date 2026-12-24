@@ -84,6 +84,9 @@ func testBackendPathTokenWrite(t *testing.T, op logical.Operation) {
 			Storage:   storage,
 			Operation: op,
 			Path:      pathPatternToken,
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
 		})
 		assert.ErrorContains(t, err, errConfRetrieval.Error())
 		assert.Assert(t, is.Nil(r))
