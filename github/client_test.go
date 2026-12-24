@@ -2216,3 +2216,353 @@ func TestClient_RevokeToken_RejectsEmptyToken(t *testing.T) {
 		})
 	}
 }
+
+func TestOrgNameLookupStopsAtFirstMatchAndUsesPerPage100(t *testing.T) {
+	t.Parallel()
+
+	type recordedRequest struct {
+		method   string
+		path     string
+		rawQuery string
+		perPage  string
+	}
+
+	setupPaginatedBackend := func(
+		t *testing.T,
+		basePrefix string,
+		handler func(w http.ResponseWriter, r *http.Request),
+	) (*backend, logical.Storage, *[]recordedRequest, *sync.Mutex) {
+		t.Helper()
+
+		var (
+			mu       sync.Mutex
+			requests []recordedRequest
+		)
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests = append(requests, recordedRequest{
+				method:   r.Method,
+				path:     r.URL.Path,
+				rawQuery: r.URL.RawQuery,
+				perPage:  r.URL.Query().Get("per_page"),
+			})
+			mu.Unlock()
+
+			handler(w, r)
+		}))
+		t.Cleanup(ts.Close)
+
+		b, storage := testBackend(t)
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: ts.URL + basePrefix,
+			},
+		})
+		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
+
+		return b, storage, &requests, &mu
+	}
+
+	writeJSON := func(w http.ResponseWriter, status int, payload any) {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+
+	filterInstallRequests := func(mu *sync.Mutex, requests *[]recordedRequest, prefix string) ([]recordedRequest, []recordedRequest) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		var listReqs, tokenReqs []recordedRequest
+		for _, req := range *requests {
+			switch req.path {
+			case prefix + "/app/installations":
+				listReqs = append(listReqs, req)
+			default:
+				if strings.HasSuffix(req.path, "/access_tokens") {
+					tokenReqs = append(tokenReqs, req)
+				}
+			}
+		}
+
+		return listReqs, tokenReqs
+	}
+
+	for _, prefixCase := range []struct {
+		name       string
+		basePrefix string
+	}{
+		{name: "RootBaseURL", basePrefix: ""},
+		{name: "PathPrefixBaseURL", basePrefix: "/api/v3"},
+	} {
+		t.Run(prefixCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			prefix := prefixCase.basePrefix
+
+			t.Run("TokenPageOneMatchStopsEarly", func(t *testing.T) {
+				t.Parallel()
+
+				b, storage, requests, mu := setupPaginatedBackend(t, prefix, func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == prefix+"/app/installations":
+						if r.URL.Query().Get("page") == "2" {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+
+						w.Header().Set("Link", fmt.Sprintf(`<https://%s%s/app/installations?page=2>; rel="next"`, r.Host, prefix))
+						writeJSON(w, http.StatusOK, []map[string]any{
+							{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+						})
+					case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("%s/app/installations/%d/access_tokens", prefix, testInsID1):
+						writeJSON(w, http.StatusCreated, map[string]any{
+							"token":      testToken,
+							"expires_at": testTokenExp,
+						})
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				})
+
+				res, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: logical.CreateOperation,
+					Path:      pathPatternToken,
+					Data:      map[string]any{keyOrgName: testOrgName1},
+				})
+				assert.NilError(t, err)
+				assert.Assert(t, res != nil)
+				assert.Equal(t, res.Data["token"], testToken)
+				assert.Equal(t, res.Data["installation_id"], testInsID1)
+
+				listReqs, tokenReqs := filterInstallRequests(mu, requests, prefix)
+				assert.Equal(t, len(listReqs), 1)
+				assert.Equal(t, listReqs[0].perPage, "100")
+				assert.Equal(t, len(tokenReqs), 1)
+				assert.Equal(t, tokenReqs[0].rawQuery, "")
+			})
+
+			t.Run("PermissionSetPageOneMatchStopsEarly", func(t *testing.T) {
+				t.Parallel()
+
+				b, storage, requests, mu := setupPaginatedBackend(t, prefix, func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.Method == http.MethodGet && r.URL.Path == prefix+"/app/installations":
+						if r.URL.Query().Get("page") == "2" {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+
+						w.Header().Set("Link", fmt.Sprintf(`<https://%s%s/app/installations?page=2>; rel="next"`, r.Host, prefix))
+						writeJSON(w, http.StatusOK, []map[string]any{
+							{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+						})
+					case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("%s/app/installations/%d/access_tokens", prefix, testInsID1):
+						writeJSON(w, http.StatusCreated, map[string]any{
+							"token":      testToken,
+							"expires_at": testTokenExp,
+						})
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				})
+
+				_, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: logical.CreateOperation,
+					Path:      "permissionset/org-lookup",
+					Data:      map[string]any{keyOrgName: testOrgName1},
+				})
+				assert.NilError(t, err)
+
+				res, err := b.HandleRequest(context.Background(), &logical.Request{
+					Storage:   storage,
+					Operation: logical.CreateOperation,
+					Path:      pathPatternToken + "/org-lookup",
+					Data:      map[string]any{},
+				})
+				assert.NilError(t, err)
+				assert.Assert(t, res != nil)
+				assert.Equal(t, res.Data["token"], testToken)
+				assert.Equal(t, res.Data["installation_id"], testInsID1)
+
+				listReqs, tokenReqs := filterInstallRequests(mu, requests, prefix)
+				assert.Equal(t, len(listReqs), 1)
+				assert.Equal(t, listReqs[0].perPage, "100")
+				assert.Equal(t, len(tokenReqs), 1)
+				assert.Equal(t, tokenReqs[0].rawQuery, "")
+			})
+		})
+	}
+
+	t.Run("PageTwoCaseInsensitiveMatchStopsBeforePageThree", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage, requests, mu := setupPaginatedBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+				switch r.URL.Query().Get("page") {
+				case "":
+					w.Header().Set("Link", fmt.Sprintf(`<https://%s/app/installations?page=2>; rel="next"`, r.Host))
+					writeJSON(w, http.StatusOK, []map[string]any{
+						{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+					})
+				case "2":
+					w.Header().Set("Link", fmt.Sprintf(`<https://%s/app/installations?page=3>; rel="next"`, r.Host))
+					writeJSON(w, http.StatusOK, []map[string]any{
+						{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+					})
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			case r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsID2):
+				writeJSON(w, http.StatusCreated, map[string]any{
+					"token":      testToken,
+					"expires_at": testTokenExp,
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+
+		res, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternToken,
+			Data:      map[string]any{keyOrgName: strings.ToUpper(testOrgName2)},
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, res != nil)
+		assert.Equal(t, res.Data["token"], testToken)
+		assert.Equal(t, res.Data["installation_id"], testInsID2)
+
+		listReqs, tokenReqs := filterInstallRequests(mu, requests, "")
+		assert.Equal(t, len(listReqs), 2)
+		assert.Equal(t, listReqs[0].perPage, "100")
+		assert.Equal(t, len(tokenReqs), 1)
+		assert.Equal(t, tokenReqs[0].rawQuery, "")
+	})
+
+	t.Run("NotInstalledReadsAllPagesAndErrors", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage, requests, mu := setupPaginatedBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/app/installations" {
+				if r.URL.Query().Get("page") == "2" {
+					writeJSON(w, http.StatusOK, []map[string]any{
+						{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+					})
+					return
+				}
+
+				w.Header().Set("Link", fmt.Sprintf(`<https://%s/app/installations?page=2>; rel="next"`, r.Host))
+				writeJSON(w, http.StatusOK, []map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				})
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		res, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternToken,
+			Data:      map[string]any{keyOrgName: "missing-org"},
+		})
+		assert.ErrorContains(t, err, errAppNotInstalled.Error())
+		assert.Assert(t, is.Nil(res))
+
+		listReqs, tokenReqs := filterInstallRequests(mu, requests, "")
+		assert.Equal(t, len(listReqs), 2)
+		assert.Equal(t, listReqs[0].perPage, "100")
+		assert.Equal(t, len(tokenReqs), 0)
+	})
+
+	t.Run("ListInstallationsReadsAllPages", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage, requests, mu := setupPaginatedBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/app/installations" {
+				if r.URL.Query().Get("page") == "2" {
+					writeJSON(w, http.StatusOK, []map[string]any{
+						{"id": testInsID2, "account": map[string]any{"login": testOrgName2}},
+					})
+					return
+				}
+
+				w.Header().Set("Link", fmt.Sprintf(`<https://%s/app/installations?page=2>; rel="next"`, r.Host))
+				writeJSON(w, http.StatusOK, []map[string]any{
+					{"id": testInsID1, "account": map[string]any{"login": testOrgName1}},
+				})
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		res, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.ReadOperation,
+			Path:      pathPatternInstallations,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, res != nil)
+		assert.DeepEqual(t, res.Data, map[string]any{
+			testOrgName1: testInsID1,
+			testOrgName2: testInsID2,
+		})
+
+		listReqs, _ := filterInstallRequests(mu, requests, "")
+		assert.Equal(t, len(listReqs), 2)
+		assert.Equal(t, listReqs[0].perPage, "100")
+	})
+
+	t.Run("ExplicitInstallationIDMakesZeroListRequests", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage, requests, mu := setupPaginatedBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsID1) {
+				writeJSON(w, http.StatusCreated, map[string]any{
+					"token":      testToken,
+					"expires_at": testTokenExp,
+				})
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		res, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternToken,
+			Data:      map[string]any{keyInstallationID: testInsID1},
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, res != nil)
+		assert.Equal(t, res.Data["token"], testToken)
+		assert.Equal(t, res.Data["installation_id"], testInsID1)
+
+		listReqs, tokenReqs := filterInstallRequests(mu, requests, "")
+		assert.Equal(t, len(listReqs), 0)
+		assert.Equal(t, len(tokenReqs), 1)
+		assert.Equal(t, tokenReqs[0].rawQuery, "")
+	})
+}
