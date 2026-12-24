@@ -8,7 +8,7 @@ require (
 	github.com/openbao/openbao/sdk/v2 v2.7.1
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.75.0
-	gotest.tools v2.2.0+incompatible
+	gotest.tools/v3 v3.5.2
 )
 
 require (
@@ -55,7 +55,6 @@ require (
 	github.com/openbao/go-kms-wrapping/v2 v2.9.0 // indirect
 	github.com/openbao/openbao/api/v2 v2.7.1 // indirect
 	github.com/pandatix/go-abnf v0.5.5 // indirect
-	github.com/pkg/errors v0.9.1 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/ryanuber/go-glob v1.0.0 // indirect

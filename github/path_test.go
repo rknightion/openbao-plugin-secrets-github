@@ -6,7 +6,7 @@ import (
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
-	"gotest.tools/assert"
+	"gotest.tools/v3/assert"
 )
 
 // testFieldValidation is a helper that verifies the operation on the given path

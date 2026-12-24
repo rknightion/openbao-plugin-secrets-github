@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
-	"gotest.tools/assert"
+	"gotest.tools/v3/assert"
 
 	"github.com/hashicorp/go-hclog"
-	is "gotest.tools/assert/cmp"
+	is "gotest.tools/v3/assert/cmp"
 )
 
 func TestFactory(t *testing.T) {

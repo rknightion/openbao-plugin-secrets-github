@@ -7,7 +7,7 @@ import (
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/prometheus/common/version"
-	"gotest.tools/assert"
+	"gotest.tools/v3/assert"
 )
 
 func TestBackend_PathInfoRead(t *testing.T) {
