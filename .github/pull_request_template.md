@@ -15,9 +15,10 @@ The problem it solves, with a link to the issue or bug report.
 
 ## Verified
 
-What you ran or observed, with before and after where behaviour changed. `just check` is the gate.
-The integration tests need a live OpenBao and a real GitHub App, which CI does not have: say whether
-you ran them.
+What you ran or observed, with before and after where behaviour changed. `just check` is the local
+gate. `just test-integration </dev/null` runs against a local OpenBao dev server with a stubbed
+GitHub API and runs in CI's `integration` job; setting `BASE_URL` targets a real GitHub API and
+stays maintainer-only. Say what you ran locally.
 
 ## Not verified
 
