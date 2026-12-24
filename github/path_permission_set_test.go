@@ -15,20 +15,6 @@ import (
 	is "gotest.tools/v3/assert/cmp"
 )
 
-type blockingGetStorage struct {
-	logical.Storage
-	onGet func(key string)
-}
-
-func (s *blockingGetStorage) Get(ctx context.Context, path string) (*logical.StorageEntry, error) {
-	entry, err := s.Storage.Get(ctx, path)
-	if s.onGet != nil {
-		s.onGet(path)
-	}
-
-	return entry, err
-}
-
 func testPermissionSetFieldValidation(t *testing.T, op logical.Operation) {
 	t.Helper()
 
@@ -227,87 +213,7 @@ func testBackendPathPermissionSetWrite(t *testing.T, op logical.Operation) {
 	t.Run("EmptyConstraints", func(t *testing.T) {
 		t.Parallel()
 
-		cases := []struct {
-			name   string
-			key    string
-			value  any
-			expErr string
-		}{
-			{
-				name:   "RepositoriesEmptySlice",
-				key:    keyRepos,
-				value:  []any{},
-				expErr: keyRepos + " cannot be empty",
-			},
-			{
-				name:   "RepositoriesEmptyMap",
-				key:    keyRepos,
-				value:  map[string]any{},
-				expErr: keyRepos + " cannot be empty",
-			},
-			{
-				name:   "RepositoriesEmptyString",
-				key:    keyRepos,
-				value:  "",
-				expErr: keyRepos + " cannot be empty",
-			},
-			{
-				name:   "RepositoriesNil",
-				key:    keyRepos,
-				value:  nil,
-				expErr: keyRepos + " cannot be empty",
-			},
-			{
-				name:   "RepositoryIDsEmptySlice",
-				key:    keyRepoIDs,
-				value:  []any{},
-				expErr: keyRepoIDs + " cannot be empty",
-			},
-			{
-				name:   "RepositoryIDsEmptyMap",
-				key:    keyRepoIDs,
-				value:  map[string]any{},
-				expErr: keyRepoIDs + " cannot be empty",
-			},
-			{
-				name:   "RepositoryIDsEmptyString",
-				key:    keyRepoIDs,
-				value:  "",
-				expErr: keyRepoIDs + " cannot be empty",
-			},
-			{
-				name:   "RepositoryIDsNil",
-				key:    keyRepoIDs,
-				value:  nil,
-				expErr: keyRepoIDs + " cannot be empty",
-			},
-			{
-				name:   "PermissionsEmptySlice",
-				key:    keyPerms,
-				value:  []any{},
-				expErr: keyPerms + " cannot be empty",
-			},
-			{
-				name:   "PermissionsEmptyMap",
-				key:    keyPerms,
-				value:  map[string]any{},
-				expErr: keyPerms + " cannot be empty",
-			},
-			{
-				name:   "PermissionsEmptyString",
-				key:    keyPerms,
-				value:  "",
-				expErr: "Field validation failed",
-			},
-			{
-				name:   "PermissionsNil",
-				key:    keyPerms,
-				value:  nil,
-				expErr: keyPerms + " cannot be empty",
-			},
-		}
-
-		for _, tc := range cases {
+		for _, tc := range emptyConstraintCases() {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 
@@ -791,9 +697,9 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 		firstReadDone := make(chan struct{})
 		releaseFirst := make(chan struct{})
 
-		wrapped := &blockingGetStorage{
+		wrapped := &hookStorage{
 			Storage: storage,
-			onGet: func(_ string) {
+			onGet: func(_ context.Context, _ string) {
 				if getCalls.Add(1) == 1 {
 					close(firstReadDone)
 					<-releaseFirst
@@ -880,9 +786,9 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 		firstReadDone := make(chan struct{})
 		releaseFirst := make(chan struct{})
 
-		wrapped := &blockingGetStorage{
+		wrapped := &hookStorage{
 			Storage: storage,
-			onGet: func(_ string) {
+			onGet: func(_ context.Context, _ string) {
 				if getCalls.Add(1) == 1 {
 					close(firstReadDone)
 					<-releaseFirst

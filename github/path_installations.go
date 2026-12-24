@@ -29,14 +29,13 @@ GitHub Apps installed on many organizations.
 
 func (b *backend) pathInstallations() *framework.Path {
 	return &framework.Path{
-		Pattern:        pathPatternInstallations,
-		Fields:         map[string]*framework.FieldSchema{},
-		ExistenceCheck: b.pathInstallationsExistenceCheck,
+		Pattern: pathPatternInstallations,
+		Fields:  map[string]*framework.FieldSchema{},
 		Operations: map[logical.Operation]framework.OperationHandler{
 			// As per the issue request in https://git.io/JUhRk, allow Vault
 			// Reads (i.e. HTTP GET) to also write the GitHub installations.
 			logical.ReadOperation: &framework.PathOperation{
-				Callback: withFieldValidator(b.pathInstallationsWrite),
+				Callback: withFieldValidator(b.pathInstallationsRead),
 			},
 		},
 		HelpSynopsis:    pathInstallationsHelpSyn,
@@ -44,8 +43,8 @@ func (b *backend) pathInstallations() *framework.Path {
 	}
 }
 
-// pathInstallationsWrite corresponds to READ, CREATE and UPDATE on /github/installations.
-func (b *backend) pathInstallationsWrite(
+// pathInstallationsRead corresponds to READ on /github/installations.
+func (b *backend) pathInstallationsRead(
 	ctx context.Context,
 	req *logical.Request,
 	_ *framework.FieldData,
@@ -72,15 +71,4 @@ func (b *backend) pathInstallationsWrite(
 
 	// Perform the installations request.
 	return client.ListInstallations(ctx)
-}
-
-// pathInstallationsExistenceCheck always returns false to force the Create path. This
-// plugin predates the framework's 'ExistenceCheck' features and we wish to
-// avoid changing any contracts with the user at this stage. Installations are created
-// regardless of whether the request is a CREATE, UPDATE or even READ (per a
-// user's request (https://git.io/JUhRk).
-func (b *backend) pathInstallationsExistenceCheck(
-	context.Context, *logical.Request, *framework.FieldData,
-) (bool, error) {
-	return false, nil
 }

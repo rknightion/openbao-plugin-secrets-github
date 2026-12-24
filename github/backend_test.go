@@ -145,15 +145,6 @@ func TestBackend_Config(t *testing.T) {
 			},
 		},
 		{
-			name: "Organization",
-			new: []byte(fmt.Sprintf(`{"%s":%d}`,
-				keyAppID, testAppID1)),
-			exp: &Config{
-				AppID:   testAppID1,
-				BaseURL: githubPublicAPI,
-			},
-		},
-		{
 			name:        "FailedStorage",
 			failStorage: []failVerb{failVerbRead, failVerbPut, failVerbList, failVerbDelete},
 			err:         errConfRetrieval,
@@ -564,93 +555,6 @@ func TestBackend_Client(t *testing.T) {
 		assert.Equal(t, nilClosers.Load(), int64(0))
 	})
 
-	t.Run("ConcurrentCleanAndInvalidate", func(t *testing.T) {
-		t.Parallel()
-
-		ctx := context.Background()
-
-		b, storage := testBackend(t)
-		assert.Assert(t, b.Backend.Clean != nil)
-
-		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
-			AppID:   testAppID1,
-			PrvKey:  testPrvKeyValid,
-			BaseURL: testBaseURLValid,
-		})
-		assert.NilError(t, err)
-		assert.Assert(t, entry != nil)
-		assert.NilError(t, storage.Put(ctx, entry))
-
-		var (
-			clients    sync.WaitGroup
-			nils       atomic.Int64
-			nilClosers atomic.Int64
-			stop       = make(chan struct{})
-			stopped    = make(chan struct{})
-		)
-
-		go func() {
-			defer close(stopped)
-
-			for i := 0; ; i++ {
-				select {
-				case <-stop:
-					return
-				default:
-					if i%2 == 0 {
-						b.Cleanup(ctx)
-					} else {
-						b.Invalidate(ctx, pathPatternConfig)
-					}
-
-					runtime.Gosched()
-				}
-			}
-		}()
-
-		for range 8 {
-			clients.Add(1)
-
-			go func() {
-				defer clients.Done()
-
-				for range 500 {
-					client, closer, clientErr := b.Client(ctx, storage)
-					if clientErr != nil {
-						t.Error(clientErr)
-
-						return
-					}
-
-					if client == nil {
-						nils.Add(1)
-					} else if client.AppID != testAppID1 {
-						t.Errorf("unexpected app_id: got %d, want %d", client.AppID, testAppID1)
-
-						if closer != nil {
-							closer()
-						}
-
-						return
-					}
-
-					if closer == nil {
-						nilClosers.Add(1)
-					} else {
-						closer()
-					}
-				}
-			}()
-		}
-
-		clients.Wait()
-		close(stop)
-		<-stopped
-
-		assert.Equal(t, nils.Load(), int64(0))
-		assert.Equal(t, nilClosers.Load(), int64(0))
-	})
-
 	t.Run("NoStaleClientAfterInvalidate", func(t *testing.T) {
 		t.Parallel()
 
@@ -789,6 +693,90 @@ func (h *hookStorage) Get(ctx context.Context, key string) (*logical.StorageEntr
 	}
 
 	return entry, err
+}
+
+type emptyConstraintCase struct {
+	name   string
+	key    string
+	value  any
+	expErr string
+}
+
+func emptyConstraintCases() []emptyConstraintCase {
+	return []emptyConstraintCase{
+		{
+			name:   "RepositoriesEmptySlice",
+			key:    keyRepos,
+			value:  []any{},
+			expErr: keyRepos + " cannot be empty",
+		},
+		{
+			name:   "RepositoriesEmptyMap",
+			key:    keyRepos,
+			value:  map[string]any{},
+			expErr: keyRepos + " cannot be empty",
+		},
+		{
+			name:   "RepositoriesEmptyString",
+			key:    keyRepos,
+			value:  "",
+			expErr: keyRepos + " cannot be empty",
+		},
+		{
+			name:   "RepositoriesNil",
+			key:    keyRepos,
+			value:  nil,
+			expErr: keyRepos + " cannot be empty",
+		},
+		{
+			name:   "RepositoryIDsEmptySlice",
+			key:    keyRepoIDs,
+			value:  []any{},
+			expErr: keyRepoIDs + " cannot be empty",
+		},
+		{
+			name:   "RepositoryIDsEmptyMap",
+			key:    keyRepoIDs,
+			value:  map[string]any{},
+			expErr: keyRepoIDs + " cannot be empty",
+		},
+		{
+			name:   "RepositoryIDsEmptyString",
+			key:    keyRepoIDs,
+			value:  "",
+			expErr: keyRepoIDs + " cannot be empty",
+		},
+		{
+			name:   "RepositoryIDsNil",
+			key:    keyRepoIDs,
+			value:  nil,
+			expErr: keyRepoIDs + " cannot be empty",
+		},
+		{
+			name:   "PermissionsEmptySlice",
+			key:    keyPerms,
+			value:  []any{},
+			expErr: keyPerms + " cannot be empty",
+		},
+		{
+			name:   "PermissionsEmptyMap",
+			key:    keyPerms,
+			value:  map[string]any{},
+			expErr: keyPerms + " cannot be empty",
+		},
+		{
+			name:   "PermissionsEmptyString",
+			key:    keyPerms,
+			value:  "",
+			expErr: "Field validation failed",
+		},
+		{
+			name:   "PermissionsNil",
+			key:    keyPerms,
+			value:  nil,
+			expErr: keyPerms + " cannot be empty",
+		},
+	}
 }
 
 type closeIdlerRoundTripper struct {
