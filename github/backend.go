@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,12 +43,19 @@ type backend struct {
 	client     *Client
 	clientLock sync.RWMutex
 
+	// Shared transport for lease revocation so connections are reused across
+	// revocations while keeping URLs and redirect checks lease-bound.
+	revocationTransport *http.Transport
+
 	permissionsetLock sync.Mutex
 }
 
 // Factory creates a configured logical.Backend for the GitHub plugin.
 func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend, error) {
-	b := &backend{allowInsecureHTTP: insecureHTTPAllowed()}
+	b := &backend{
+		allowInsecureHTTP:   insecureHTTPAllowed(),
+		revocationTransport: newHTTPTransport(),
+	}
 
 	b.Backend = &framework.Backend{
 		Help:        strings.TrimSpace(backendHelp),
@@ -105,6 +113,10 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 // clean releases backend resources when the plugin is unloaded.
 func (b *backend) clean(_ context.Context) {
 	b.resetClient()
+
+	if b.revocationTransport != nil {
+		b.revocationTransport.CloseIdleConnections()
+	}
 }
 
 // Invalidate resets the plugin. It is called when a key is updated via

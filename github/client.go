@@ -215,15 +215,23 @@ func canonicalURLPath(urlPath string) string {
 
 // newRevocationClient constructs a client that can revoke a leased token
 // without consulting mutable backend configuration.
-func newRevocationClient(rawRevocationURL string, allowInsecureHTTP bool) (*Client, error) {
+func newRevocationClient(
+	rawRevocationURL string,
+	allowInsecureHTTP bool,
+	transport *http.Transport,
+) (*Client, error) {
 	revocationURL, err := parseRevocationURL(allowInsecureHTTP, rawRevocationURL)
 	if err != nil {
 		return nil, err
 	}
 
+	if transport == nil {
+		transport = newHTTPTransport()
+	}
+
 	return &Client{
 		revocationURL:    revocationURL,
-		revocationClient: newHTTPRevocationClient(newHTTPTransport(), revocationURL),
+		revocationClient: newHTTPRevocationClient(transport, revocationURL),
 	}, nil
 }
 
@@ -234,6 +242,8 @@ func newHTTPTransport() *http.Transport {
 		}).DialContext,
 		TLSHandshakeTimeout: requestTimeout / 4,
 		Proxy:               http.ProxyFromEnvironment,
+		ForceAttemptHTTP2:   true,
+		IdleConnTimeout:     90 * time.Second,
 	}
 }
 
