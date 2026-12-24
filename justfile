@@ -1,30 +1,37 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Reviewed source-gate tool versions shared by every installation path.
-golangci_lint_version := "v2.15.0"
-govulncheck_version := "v1.10.0"
-goimports_version := "v0.53.0"
+# renovate: datasource=github-releases depName=golangci/golangci-lint
+golangci_lint_version := "2.15.0"
+
+# renovate: datasource=go depName=golang.org/x/vuln
+govulncheck_version := "1.10.0"
+
+# renovate: datasource=go depName=golang.org/x/tools
+goimports_version := "0.53.0"
+
+# renovate: datasource=github-releases depName=openbao/openbao
+bao_version := "2.7.3"
+
+tools := justfile_directory() / ".tools"
+export PATH := tools + ":" + env('PATH')
 
 # show the task surface
 default:
     @just --list
 
-# install the Go module dependencies and local task tools idempotently
+# install the Go module dependencies and pinned local task tools into .tools/
 setup:
     go mod download
-    command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }}
-    command -v govulncheck >/dev/null || go install golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }}
-    command -v goimports >/dev/null || go install golang.org/x/tools/cmd/goimports@{{ goimports_version }}
+    mkdir -p "{{ tools }}"
+    GOBIN="{{ tools }}" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v{{ golangci_lint_version }}
+    GOBIN="{{ tools }}" go install golang.org/x/vuln/cmd/govulncheck@v{{ govulncheck_version }}
+    GOBIN="{{ tools }}" go install golang.org/x/tools/cmd/goimports@v{{ goimports_version }}
 
 # Install pinned source-gate tools and warm the Go build cache for Cursor Cloud.
 [script('bash')]
 cloud-bootstrap:
     set -euo pipefail
-    export GOBIN="$(go env GOPATH)/bin"
-    export PATH="$GOBIN:$PATH"
-    go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }}
-    go install golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }}
-    go install golang.org/x/tools/cmd/goimports@{{ goimports_version }}
     just setup </dev/null
     go build -mod=readonly -o /dev/null ./...
     go test -mod=readonly -race -cover -c -o /dev/null ./...
@@ -57,6 +64,7 @@ lint:
 [no-exit-message]
 verify-no-vault-sdk:
     ! grep -rn "hashicorp/vault" --include='*.go' .
+    ! grep -n "hashicorp/vault" go.mod
 
 # scan dependencies with the module's own Go toolchain, not govulncheck-action
 [group('check')]
@@ -80,7 +88,43 @@ test filter="":
 [script('bash')]
 test-integration:
     set -euo pipefail
-    command -v bao >/dev/null || { echo "error: bao binary not found on PATH" >&2; exit 1; }
+    os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    case "$os" in
+      linux|darwin) ;;
+      *) echo "error: unsupported OS: $os" >&2; exit 1 ;;
+    esac
+    arch="$(uname -m)"
+    case "$arch" in
+      x86_64|amd64) arch=amd64 ;;
+      aarch64|arm64) arch=arm64 ;;
+      *) echo "error: unsupported arch: $arch" >&2; exit 1 ;;
+    esac
+
+    version="{{ bao_version }}"
+    tools_dir="{{ tools }}/openbao-${version}"
+    bao_bin="${tools_dir}/bao"
+    tarball="openbao_${version}_${os}_${arch}.tar.gz"
+    base_url="https://github.com/openbao/openbao/releases/download/v${version}"
+
+    if [[ ! -x "$bao_bin" ]]; then
+      mkdir -p "$tools_dir"
+      curl -fsSL "${base_url}/${tarball}" -o "${tools_dir}/${tarball}"
+      curl -fsSL "${base_url}/checksums.txt" -o "${tools_dir}/checksums.txt"
+      expected="$(grep -E "^[0-9a-f]{64}[[:space:]]+${tarball//./\\.}$" "${tools_dir}/checksums.txt" || true)"
+      if [[ -z "$expected" ]]; then
+        echo "error: checksum entry not found for ${tarball}" >&2
+        exit 1
+      fi
+      if command -v sha256sum >/dev/null 2>&1; then
+        (cd "$tools_dir" && printf '%s\n' "$expected" | sha256sum -c -)
+      else
+        (cd "$tools_dir" && printf '%s\n' "$expected" | shasum -a 256 -c -)
+      fi
+      tar -xzf "${tools_dir}/${tarball}" -C "$tools_dir" bao
+      chmod +x "$bao_bin"
+    fi
+    export PATH="${tools_dir}:${PATH}"
+
     tmpdir="$(mktemp -d)"
     # OpenBao checks the physical plugin path, including on macOS where /var is a symlink.
     tmpdir="$(cd "$tmpdir" && pwd -P)"
@@ -125,7 +169,7 @@ test-integration:
     ')"
 
     export OPENBAO_GITHUB_ALLOW_INSECURE_HTTP=true
-    bao server -dev \
+    "$bao_bin" server -dev \
       -dev-root-token-id=root \
       -dev-listen-address="127.0.0.1:${port}" \
       -dev-plugin-dir="$tmpdir/plugins" >"$tmpdir/bao.log" 2>&1 &
@@ -155,8 +199,8 @@ test-integration:
       exit 1
     fi
 
-    bao plugin register -sha256="$sha" secret openbao-plugin-secrets-github
-    bao secrets enable -path=github openbao-plugin-secrets-github
+    "$bao_bin" plugin register -sha256="$sha" secret openbao-plugin-secrets-github
+    "$bao_bin" secrets enable -path=github openbao-plugin-secrets-github
 
     if ! go test -tags integration -count=1 -v -run TestIntegration ./github 2>&1 | tee "$tmpdir/test.log"; then
       echo "=== bao server log ===" >&2
