@@ -31,6 +31,12 @@ const (
 	errClientCreate     = Error("failed to create an authenticated GitHub client")
 )
 
+type clientEntry struct {
+	client  *Client
+	refs    int
+	retired bool
+}
+
 type backend struct {
 	*framework.Backend
 
@@ -38,10 +44,10 @@ type backend struct {
 	// the backend starts; it cannot be changed through an OpenBao request.
 	allowInsecureHTTP bool
 
-	// The cached GitHub client and the lock protecting pointer reads,
-	// creation and invalidation when configuration changes.
-	client     *Client
-	clientLock sync.RWMutex
+	// The cached GitHub client entry and the lock protecting pointer reads,
+	// creation, reference counts and invalidation when configuration changes.
+	client     *clientEntry
+	clientLock sync.Mutex
 
 	// callLock tracks GitHub API calls in flight. Client acquires a read lock
 	// and hands its release to the caller; clean acquires the write lock so
@@ -140,11 +146,15 @@ func (b *backend) Invalidate(_ context.Context, key string) {
 
 func (b *backend) resetClient() {
 	b.clientLock.Lock()
-	defer b.clientLock.Unlock()
-
-	if b.client != nil {
-		b.client.CloseIdleConnections()
+	entry := b.client
+	if entry != nil {
+		entry.retired = true
 		b.client = nil
+	}
+	b.clientLock.Unlock()
+
+	if entry != nil {
+		entry.client.CloseIdleConnections()
 	}
 }
 
@@ -182,17 +192,20 @@ func (b *backend) Client(ctx context.Context, s logical.Storage) (*Client, func(
 		}
 	}()
 
-	b.clientLock.RLock()
-	client := b.client
-	b.clientLock.RUnlock()
+	b.clientLock.Lock()
+	entry := b.client
+	if entry != nil {
+		entry.refs++
+	}
+	b.clientLock.Unlock()
 
-	if client == nil {
+	if entry == nil {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 
 		var err error
-		if client, err = b.createClient(ctx, s); err != nil {
+		if entry, err = b.createClient(ctx, s); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -201,18 +214,38 @@ func (b *backend) Client(ctx context.Context, s logical.Storage) (*Client, func(
 
 	var once sync.Once
 
-	return client, func() { once.Do(b.callLock.RUnlock) }, nil
+	return entry.client, func() {
+		once.Do(func() {
+			b.releaseClient(entry)
+		})
+	}, nil
+}
+
+func (b *backend) releaseClient(entry *clientEntry) {
+	defer b.callLock.RUnlock()
+
+	b.clientLock.Lock()
+	entry.refs--
+	closeRetired := entry.retired && entry.refs == 0
+	b.clientLock.Unlock()
+
+	if closeRetired {
+		entry.client.CloseIdleConnections()
+	}
 }
 
 // createClient creates and caches a client from the stored configuration if
-// there is none.
-func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client, error) {
-	// Hold the write lock across the config read and client publish so a
+// there is none, returning the entry with one active reference already held for
+// the caller.
+func (b *backend) createClient(ctx context.Context, s logical.Storage) (*clientEntry, error) {
+	// Hold clientLock across the config read and client publish so a
 	// concurrent resetClient cannot be lost behind a stale creation.
 	b.clientLock.Lock()
 	defer b.clientLock.Unlock()
 
 	if b.client != nil {
+		b.client.refs++
+
 		return b.client, nil
 	}
 
@@ -226,12 +259,16 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client,
 		return nil, fmt.Errorf("%w: %w", errClientCreate, err)
 	}
 
-	b.client = client
+	entry := &clientEntry{
+		client: client,
+		refs:   1,
+	}
+	b.client = entry
 
 	b.Logger().Debug("created GitHub App installation client",
 		"base_url", config.BaseURL,
 		"app_id", strconv.Itoa(config.AppID),
 	)
 
-	return client, nil
+	return entry, nil
 }

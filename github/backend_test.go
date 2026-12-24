@@ -959,9 +959,9 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 
 		b.Cleanup(context.Background())
 
-		b.clientLock.RLock()
+		b.clientLock.Lock()
 		client := b.client
-		b.clientLock.RUnlock()
+		b.clientLock.Unlock()
 
 		assert.Assert(t, is.Nil(client))
 	})
@@ -1023,9 +1023,9 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 
 			tc.act(ctx, b)
 
-			b.clientLock.RLock()
+			b.clientLock.Lock()
 			replaced := b.client
-			b.clientLock.RUnlock()
+			b.clientLock.Unlock()
 			assert.Assert(t, is.Nil(replaced))
 
 			ts.waitForClosed(t, 2)
@@ -1061,9 +1061,9 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 			assert.Equal(t, installRT.closed.Load(), int64(1))
 			assert.Equal(t, revokeRT.closed.Load(), int64(1))
 
-			b.clientLock.RLock()
+			b.clientLock.Lock()
 			replaced := b.client
-			b.clientLock.RUnlock()
+			b.clientLock.Unlock()
 			assert.Assert(t, is.Nil(replaced))
 		})
 	}
@@ -1096,10 +1096,87 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 		assert.Equal(t, installRT.closed.Load(), int64(0))
 		assert.Equal(t, revokeRT.closed.Load(), int64(0))
 
-		b.clientLock.RLock()
+		b.clientLock.Lock()
 		retained := b.client
-		b.clientLock.RUnlock()
-		assert.Equal(t, retained, client)
+		b.clientLock.Unlock()
+		assert.Assert(t, retained != nil)
+		assert.Equal(t, retained.client, client)
+	})
+
+	t.Run("InvalidateClosesRetiredClientAfterLastCallerFinishes", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		ts := newConnTrackingServer(t)
+		b, storage := testBackend(t)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: ts.URL,
+		})
+		assert.NilError(t, err)
+		assert.NilError(t, storage.Put(ctx, entry))
+
+		client1, closer1, err := b.Client(ctx, storage)
+		assert.NilError(t, err)
+		trustTestServer(t, client1, ts.Server)
+
+		client2, closer2, err := b.Client(ctx, storage)
+		assert.NilError(t, err)
+		assert.Equal(t, client1, client2)
+
+		// Invalidate must return without waiting for in-flight callers.
+		invDone := make(chan struct{})
+		go func() {
+			b.Invalidate(ctx, pathPatternConfig)
+			close(invDone)
+		}()
+
+		select {
+		case <-invDone:
+		case <-time.After(2 * time.Second):
+			closer1()
+			closer2()
+			t.Fatal("timed out waiting for Invalidate while callers held retired client")
+		}
+
+		b.clientLock.Lock()
+		cached := b.client
+		b.clientLock.Unlock()
+		assert.Assert(t, is.Nil(cached))
+
+		// Subsequent request after Invalidate reactivates a pooled connection on
+		// the retired client.
+		_, err = client1.Token(ctx, &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+
+		ts.waitForIdle(t, 1)
+
+		ts.mu.Lock()
+		closedBeforeFirstRelease := len(ts.closed)
+		ts.mu.Unlock()
+		assert.Equal(t, closedBeforeFirstRelease, 0)
+
+		// Releasing the first caller leaves one caller active; the retired
+		// client still works and its idle connection is not closed yet.
+		closer1()
+
+		_, err = client2.Token(ctx, &tokenRequest{InstallationID: testInsID1})
+		assert.NilError(t, err)
+
+		ts.waitForIdle(t, 1)
+
+		ts.mu.Lock()
+		closedBeforeLastRelease := len(ts.closed)
+		ts.mu.Unlock()
+		assert.Equal(t, closedBeforeLastRelease, 0)
+
+		// Releasing the last caller closes the retired client's idle connections
+		// immediately instead of waiting for IdleConnTimeout.
+		closer2()
+
+		ts.waitForClosed(t, 1)
 	})
 }
 
@@ -1442,8 +1519,8 @@ func TestBackend_CleanupWaitsForInFlightMint(t *testing.T) {
 		t.Fatal("timed out waiting for Cleanup after token mint completed")
 	}
 
-	b.clientLock.RLock()
+	b.clientLock.Lock()
 	client := b.client
-	b.clientLock.RUnlock()
+	b.clientLock.Unlock()
 	assert.Assert(t, is.Nil(client))
 }
