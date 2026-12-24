@@ -118,7 +118,7 @@ func TestIntegration(t *testing.T) {
 					return
 				}
 
-				// Handle org name --> installation ID lookups.
+				// Handle org name --> installation ID lookups and installations listing.
 				if r.URL.Path == "/app/installations" {
 					w.Header().Set("Content-Type", "application/json")
 					body, _ := json.Marshal([]map[string]any{
@@ -126,7 +126,23 @@ func TestIntegration(t *testing.T) {
 							"id": installationID,
 							"account": map[string]any{
 								"login": orgName,
+								"type":  "Organization",
 							},
+							"repository_selection": "selected",
+							"permissions":          testPerms,
+							"suspended_at":         nil,
+						},
+						{
+							"id": testInsID2,
+							"account": map[string]any{
+								"login": testOrgName2,
+								"type":  "User",
+							},
+							"repository_selection": "all",
+							"permissions": map[string]string{
+								"metadata": "read",
+							},
+							"suspended_at": "2024-01-02T03:04:05Z",
 						},
 					})
 					w.WriteHeader(http.StatusOK)
@@ -223,6 +239,7 @@ func TestIntegration(t *testing.T) {
 
 	t.Run("WriteConfig", testWriteConfig)
 	t.Run("ReadConfig", testReadConfig)
+	t.Run("ListInstallations", testListInstallations)
 	t.Run("WritePermissionSet", testWritePermissionSet)
 	t.Run("ReadPermissionSet", testReadPermissionSet)
 	t.Run("ListPermissionSets", testListPermissionSets)
@@ -394,6 +411,88 @@ func testReadConfig(t *testing.T) {
 	resData := resBody["data"].(map[string]any)
 	assert.Equal(t, resData[keyAppID], float64(appID))
 	assert.Equal(t, resData[keyBaseURL], baseURL)
+}
+
+func testListInstallations(t *testing.T) {
+	for _, endpoint := range []string{
+		fmt.Sprintf("/v1/github/%s", pathPatternInstallations),
+		fmt.Sprintf("/v1/github/%s?%s=false", pathPatternInstallations, keyDetailed),
+	} {
+		res, err := vaultDo(t, http.MethodGet, endpoint, nil)
+		assert.NilError(t, err)
+		defer res.Body.Close()
+		assert.Assert(t, statusCode(res.StatusCode).Successful())
+
+		var resBody map[string]any
+		assert.NilError(t, json.NewDecoder(res.Body).Decode(&resBody))
+		assert.Assert(t, is.Contains(resBody, "data"))
+
+		resData := resBody["data"].(map[string]any)
+		assert.Equal(t, resData[orgName], float64(installationID))
+		if githubAPIStubbed {
+			assert.DeepEqual(t, resData, map[string]any{
+				orgName:      float64(installationID),
+				testOrgName2: float64(testInsID2),
+			})
+		}
+	}
+
+	res, err := vaultDo(
+		t,
+		http.MethodGet,
+		fmt.Sprintf("/v1/github/%s?%s=true", pathPatternInstallations, keyDetailed),
+		nil,
+	)
+	assert.NilError(t, err)
+	defer res.Body.Close()
+	assert.Assert(t, statusCode(res.StatusCode).Successful())
+
+	var detailedBody map[string]any
+	assert.NilError(t, json.NewDecoder(res.Body).Decode(&detailedBody))
+	assert.Assert(t, is.Contains(detailedBody, "data"))
+
+	detailedData := detailedBody["data"].(map[string]any)
+	if githubAPIStubbed {
+		assert.DeepEqual(t, detailedData, map[string]any{
+			orgName: map[string]any{
+				"id":                   float64(installationID),
+				"account_type":         "Organization",
+				"repository_selection": "selected",
+				"permissions": map[string]any{
+					"deployments":   "read",
+					"pull_requests": "write",
+				},
+				"suspended_at": nil,
+			},
+			testOrgName2: map[string]any{
+				"id":                   float64(testInsID2),
+				"account_type":         "User",
+				"repository_selection": "all",
+				"permissions": map[string]any{
+					"metadata": "read",
+				},
+				"suspended_at": "2024-01-02T03:04:05Z",
+			},
+		})
+	} else {
+		entry, ok := detailedData[orgName].(map[string]any)
+		assert.Assert(t, ok)
+		assert.Equal(t, entry["id"], float64(installationID))
+		assert.Assert(t, is.Contains(entry, "account_type"))
+		assert.Assert(t, is.Contains(entry, "repository_selection"))
+		assert.Assert(t, is.Contains(entry, "permissions"))
+		assert.Assert(t, is.Contains(entry, "suspended_at"))
+	}
+
+	badRes, err := vaultDo(
+		t,
+		http.MethodGet,
+		fmt.Sprintf("/v1/github/%s?unknown_field=true", pathPatternInstallations),
+		nil,
+	)
+	assert.NilError(t, err)
+	defer badRes.Body.Close()
+	assert.Equal(t, badRes.StatusCode, http.StatusBadRequest)
 }
 
 func testWritePermissionSet(t *testing.T) {

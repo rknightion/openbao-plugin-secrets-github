@@ -2820,3 +2820,124 @@ func TestOrgNameLookupStopsAtFirstMatchAndUsesPerPage100(t *testing.T) {
 		assert.Equal(t, tokenReqs[0].rawQuery, "")
 	})
 }
+
+func TestClient_ListInstallationsDetailed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("CombinesPagesAndNormalizesFieldsWithoutExtraRequests", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		var requests atomic.Int32
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			requests.Add(1)
+
+			header := make(http.Header)
+			var payload []map[string]any
+
+			switch req.URL.Query().Get("page") {
+			case "":
+				header.Set("Link", fmt.Sprintf(`<%s/app/installations?page=2>; rel="next"`, testBaseURLValid))
+				payload = []map[string]any{
+					{
+						"id": testInsID1,
+						"account": map[string]any{
+							"login": testOrgName1,
+							"type":  "Organization",
+						},
+						"repository_selection": "selected",
+						"permissions":          testPerms,
+						"suspended_at":         nil,
+					},
+				}
+			case "2":
+				payload = []map[string]any{
+					{
+						"id": testInsID2,
+						"account": map[string]any{
+							"login": testOrgName2,
+							"type":  "User",
+						},
+						"repository_selection": "all",
+						"suspended_at":         "2024-02-03T04:05:06Z",
+					},
+				}
+			default:
+				return nil, fmt.Errorf("unexpected page %q", req.URL.Query().Get("page"))
+			}
+
+			bodyBytes, marshalErr := json.Marshal(payload)
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Status:     "200 OK",
+				Header:     header,
+				Body:       io.NopCloser(strings.NewReader(string(bodyBytes))),
+				Request:    req,
+			}, nil
+		})
+
+		defaultRes, err := client.ListInstallations(context.Background())
+		assert.NilError(t, err)
+		assert.DeepEqual(t, defaultRes.Data, map[string]any{
+			testOrgName1: testInsID1,
+			testOrgName2: testInsID2,
+		})
+		defaultReqs := requests.Swap(0)
+
+		detailedRes, err := client.ListInstallationsDetailed(context.Background())
+		assert.NilError(t, err)
+		assert.DeepEqual(t, detailedRes.Data, map[string]any{
+			testOrgName1: map[string]any{
+				"id":                   testInsID1,
+				"account_type":         "Organization",
+				"repository_selection": "selected",
+				"permissions":          testPerms,
+				"suspended_at":         nil,
+			},
+			testOrgName2: map[string]any{
+				"id":                   testInsID2,
+				"account_type":         "User",
+				"repository_selection": "all",
+				"permissions":          map[string]string{},
+				"suspended_at":         "2024-02-03T04:05:06Z",
+			},
+		})
+		assert.Equal(t, requests.Load(), defaultReqs)
+		assert.Equal(t, defaultReqs, int32(2))
+	})
+
+	t.Run("PropagatesUpstreamErrors", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Status:     "403 Forbidden",
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"message":"forbidden"}`)),
+				Request:    req,
+			}, nil
+		})
+
+		res, err := client.ListInstallationsDetailed(context.Background())
+		assert.Assert(t, is.Nil(res))
+		assert.ErrorContains(t, err, errUnableToGetInstallations.Error())
+	})
+}
