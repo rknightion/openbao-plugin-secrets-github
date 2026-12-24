@@ -43,8 +43,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
         run: |
-          if [[ "$(printf '%s' "$RELEASE_TAG" | wc -l)" -ne 0 ]] || ! [[ "$RELEASE_TAG" =~ ^v[0-9] ]]; then
-            echo "::error::resolved tag '$RELEASE_TAG' is not a single line matching ^v[0-9] -- refusing to scan" >&2
+          # RELEASE_TAG becomes the git tag checked out here and the image tag
+          # written by publish. A dispatch input containing a newline could
+          # smuggle an arbitrary extra image tag, so reject anything that isn't
+          # a single line matching vX.Y.Z or vX.Y.Z-rc.N.
+          tag_re='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
+          if [[ "$(printf '%s' "$RELEASE_TAG" | wc -l)" -ne 0 ]] || ! [[ "$RELEASE_TAG" =~ $tag_re ]]; then
+            echo "::error::resolved tag '$RELEASE_TAG' is not a single line matching $tag_re -- refusing to scan" >&2
             exit 1
           fi
           echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
@@ -71,6 +76,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    outputs:
+      sha256_amd64: ${{ steps.hashes.outputs.sha256_amd64 }}
+      sha256_arm64: ${{ steps.hashes.outputs.sha256_arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,6 +120,24 @@ jobs:
               -ldflags "$LDFLAGS" \
               -o "dist/openbao-plugin-secrets-github_linux_${arch}" .
           done
+
+      - name: Record binary SHA-256 digests
+        id: hashes
+        run: |
+          set -euo pipefail
+          sha256_amd64=$(sha256sum dist/openbao-plugin-secrets-github_linux_amd64 | awk '{print $1}')
+          sha256_arm64=$(sha256sum dist/openbao-plugin-secrets-github_linux_arm64 | awk '{print $1}')
+          digest_re='^[0-9a-f]{64}$'
+          for pair in "amd64:$sha256_amd64" "arm64:$sha256_arm64"; do
+            arch="${pair%%:*}"
+            digest="${pair#*:}"
+            if ! [[ "$digest" =~ $digest_re ]]; then
+              echo "::error::unexpected $arch SHA-256 digest '$digest' (expected 64 lowercase hex characters)" >&2
+              exit 1
+            fi
+          done
+          echo "sha256_amd64=$sha256_amd64" >> "$GITHUB_OUTPUT"
+          echo "sha256_arm64=$sha256_arm64" >> "$GITHUB_OUTPUT"
 
       - name: Install Trivy in isolated scan job
         env:
@@ -171,21 +197,6 @@ jobs:
       id-token: write # keyless signing identity for the attestations
       attestations: write # build-provenance attestations
     steps:
-      - name: Resolve tag
-        id: tag
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          # RELEASE_TAG becomes the image tag written by the index step
-          # further down. A dispatch input containing a newline could smuggle
-          # an arbitrary extra image tag, so reject anything that isn't a
-          # single line matching a version tag.
-          if [[ "$(printf '%s' "$RELEASE_TAG" | wc -l)" -ne 0 ]] || ! [[ "$RELEASE_TAG" =~ ^v[0-9] ]]; then
-            echo "::error::resolved tag '$RELEASE_TAG' is not a single line matching ^v[0-9] -- refusing to build/push" >&2
-            exit 1
-          fi
-          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
-
       # Qualify the ref so a same-named branch cannot take precedence over the
       # release tag, then resolve it before any build or publication step.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,7 +214,7 @@ jobs:
       - name: Resolve build metadata
         id: meta
         env:
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           SOURCE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
@@ -240,7 +251,7 @@ jobs:
         # arches, on independent rebuilds. This flag changes the hash for
         # the next release versus prior ones; that's expected, one-time.
         env:
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           BUILD_VERSION: ${{ steps.meta.outputs.version }}
           BUILD_COMMIT: ${{ steps.meta.outputs.commit }}
           MODULE_PATH: github.com/rknightion/openbao-plugin-secrets-github
@@ -278,6 +289,41 @@ jobs:
           cd dist && sha256sum openbao-plugin-secrets-github_* > checksums.txt
           cat checksums.txt
 
+      - name: Verify published binaries match scanned SHA-256
+        env:
+          SCAN_SHA256_AMD64: ${{ needs.scan.outputs.sha256_amd64 }}
+          SCAN_SHA256_ARM64: ${{ needs.scan.outputs.sha256_arm64 }}
+        run: |
+          set -euo pipefail
+          digest_re='^[0-9a-f]{64}$'
+          for arch in amd64 arm64; do
+            if [ "$arch" = amd64 ]; then
+              scan_hash="$SCAN_SHA256_AMD64"
+            else
+              scan_hash="$SCAN_SHA256_ARM64"
+            fi
+            if ! [[ "$scan_hash" =~ $digest_re ]]; then
+              echo "::error::missing or invalid scanned $arch SHA-256 ('$scan_hash')" >&2
+              exit 1
+            fi
+            filename="openbao-plugin-secrets-github_linux_${arch}"
+            mapfile -t matched < <(awk -v file="$filename" '$2 == file {print $1}' dist/checksums.txt)
+            if [ "${#matched[@]}" -ne 1 ]; then
+              echo "::error::expected exactly one entry for $filename in dist/checksums.txt, found ${#matched[@]}" >&2
+              exit 1
+            fi
+            pub_hash="${matched[0]}"
+            if ! [[ "$pub_hash" =~ $digest_re ]]; then
+              echo "::error::invalid SHA-256 for $filename in dist/checksums.txt ('$pub_hash')" >&2
+              exit 1
+            fi
+            if [ "$scan_hash" != "$pub_hash" ]; then
+              echo "::error::published $arch binary SHA-256 ($pub_hash) does not match scanned SHA-256 ($scan_hash)" >&2
+              exit 1
+            fi
+            echo "verified: scanned and published $arch SHA-256 match ($pub_hash)"
+          done
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -309,7 +355,7 @@ jobs:
         env:
           IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github
           SOURCE_DIGEST: ${{ steps.push.outputs.digest }}
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/index"
@@ -389,7 +435,7 @@ jobs:
         # linux/amd64 image, extract the binary, and compare its hash
         # against the checksums.txt about to be uploaded.
         env:
-          IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github:${{ steps.tag.outputs.tag }}
+          IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github:${{ needs.resolve.outputs.tag }}
         run: |
           docker pull --platform linux/amd64 "$IMAGE"
           cid=$(docker create --platform linux/amd64 "$IMAGE")
@@ -431,7 +477,7 @@ jobs:
         # not of these release assets.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           gh release upload "$RELEASE_TAG" \
             dist/openbao-plugin-secrets-github_linux_amd64 \
