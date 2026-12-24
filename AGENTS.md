@@ -70,8 +70,8 @@ path with a sibling `_test.go`.
 
 ## Test idiom - match it
 
-Table-driven subtests, `t.Parallel()` on the outer test and on each subtest, `gotest.tools/assert`
-with `is "gotest.tools/assert/cmp"`. `testBackend(t, failVerbs...)` returns a backend over
+Table-driven subtests, `t.Parallel()` on the outer test and on each subtest, `gotest.tools/v3/assert`
+with `is "gotest.tools/v3/assert/cmp"`. `testBackend(t, failVerbs...)` returns a backend over
 `logical.InmemStorage` and injects storage failures (`failVerbRead|Put|List|Delete`); that is how
 the error paths are covered, not with mocks. Sentinel errors are the package's own `Error` string
 type (`const errFoo = Error("...")`), compared by value.

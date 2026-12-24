@@ -11,8 +11,8 @@ import (
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/prometheus/client_golang/prometheus"
-	"gotest.tools/assert"
-	is "gotest.tools/assert/cmp"
+	"gotest.tools/v3/assert"
+	is "gotest.tools/v3/assert/cmp"
 )
 
 func TestBackend_Revoke(t *testing.T) {

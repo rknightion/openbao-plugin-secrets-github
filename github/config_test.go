@@ -10,7 +10,7 @@ import (
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 
-	"gotest.tools/assert"
+	"gotest.tools/v3/assert"
 )
 
 const (
