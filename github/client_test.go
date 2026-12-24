@@ -624,6 +624,260 @@ func TestClient_TokenResponseLimits(t *testing.T) {
 	})
 }
 
+func TestClient_UpstreamErrorHeaders(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name           string
+		op             string
+		status         int
+		headers        map[string]string
+		body           string
+		wantExact      string
+		wantContains   []string
+		wantNotContain []string
+		wantSuccess    bool
+	}{
+		{
+			name:      "TokenNoHeadersWithBodyUnchanged",
+			op:        upstreamOpToken,
+			status:    http.StatusForbidden,
+			body:      `{"message":"bad"}`,
+			wantExact: `unable to create access token: 403 Forbidden: {"message":"bad"}`,
+		},
+		{
+			name:      "TokenNoHeadersEmptyBodyUnchanged",
+			op:        upstreamOpToken,
+			status:    http.StatusForbidden,
+			wantExact: "unable to create access token: 403 Forbidden",
+		},
+		{
+			name:      "InstallationsNoHeadersWithBodyUnchanged",
+			op:        upstreamOpInstallations,
+			status:    http.StatusNotFound,
+			body:      `{"message":"Not Found"}`,
+			wantExact: `unable to get installations: 404 Not Found: {"message":"Not Found"}`,
+		},
+		{
+			name:      "RevokeNoHeadersEmptyBodyUnchanged",
+			op:        upstreamOpRevoke,
+			status:    http.StatusForbidden,
+			wantExact: "unable to revoke access token: 403 Forbidden",
+		},
+		{
+			name:   "TokenIncludesRequestID",
+			op:     upstreamOpToken,
+			status: http.StatusUnprocessableEntity,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "REQ-TOKEN-123",
+			},
+			body:         `{"message":"invalid"}`,
+			wantContains: []string{"422 Unprocessable Entity", "request_id=REQ-TOKEN-123", `{"message":"invalid"}`},
+		},
+		{
+			name:   "InstallationsIncludesRequestIDAndRateLimit",
+			op:     upstreamOpInstallations,
+			status: http.StatusTooManyRequests,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "REQ-INST-456",
+				"Retry-After":         "60",
+				"X-RateLimit-Reset":   "1700000000",
+			},
+			body: `{"message":"rate limit"}`,
+			wantContains: []string{
+				"429 Too Many Requests",
+				"request_id=REQ-INST-456",
+				"retry_after=60",
+				"ratelimit_reset=1700000000",
+			},
+		},
+		{
+			name:   "Token403PrimaryRateLimitIncludesReset",
+			op:     upstreamOpToken,
+			status: http.StatusForbidden,
+			headers: map[string]string{
+				"X-GitHub-Request-Id":   "REQ-PRIMARY-789",
+				"X-RateLimit-Remaining": "0",
+				"X-RateLimit-Reset":     "1700000123",
+			},
+			body: `{"message":"API rate limit exceeded"}`,
+			wantContains: []string{
+				"403 Forbidden",
+				"request_id=REQ-PRIMARY-789",
+				"ratelimit_reset=1700000123",
+			},
+			wantNotContain: []string{"retry_after="},
+		},
+		{
+			name:   "Token403SecondaryRateLimitIncludesRetryAfter",
+			op:     upstreamOpToken,
+			status: http.StatusForbidden,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "REQ-SECONDARY-101",
+				"Retry-After":         "120",
+			},
+			wantContains: []string{
+				"403 Forbidden",
+				"request_id=REQ-SECONDARY-101",
+				"retry_after=120",
+			},
+		},
+		{
+			name:   "Token403NonRateLimitOmitsReset",
+			op:     upstreamOpToken,
+			status: http.StatusForbidden,
+			headers: map[string]string{
+				"X-GitHub-Request-Id":   "REQ-FORBIDDEN-202",
+				"X-RateLimit-Remaining": "4999",
+				"X-RateLimit-Reset":     "1700000999",
+			},
+			body:           `{"message":"forbidden"}`,
+			wantContains:   []string{"403 Forbidden", "request_id=REQ-FORBIDDEN-202"},
+			wantNotContain: []string{"ratelimit_reset=", "retry_after="},
+		},
+		{
+			name:   "Revoke403IncludesHeaders",
+			op:     upstreamOpRevoke,
+			status: http.StatusForbidden,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "REQ-REVOKE-303",
+				"Retry-After":         "30",
+			},
+			body: `{"message":"rate limit"}`,
+			wantContains: []string{
+				"403 Forbidden",
+				"request_id=REQ-REVOKE-303",
+				"retry_after=30",
+			},
+		},
+		{
+			name:   "Revoke401StillSucceeds",
+			op:     upstreamOpRevoke,
+			status: http.StatusUnauthorized,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "REQ-REVOKE-401",
+				"Retry-After":         "30",
+			},
+			body:        `{"message":"Bad credentials"}`,
+			wantSuccess: true,
+		},
+		{
+			name:   "TruncatesAndCleansOversizedHeader",
+			op:     upstreamOpToken,
+			status: http.StatusTooManyRequests,
+			headers: map[string]string{
+				"X-GitHub-Request-Id": "  req\tid-" + strings.Repeat("a", maxErrorHeaderBytes) + "omitted-req-tail  ",
+				"Retry-After":         "  60\t\tseconds  ",
+			},
+			wantContains: []string{
+				"request_id=req id-",
+				"[truncated]",
+				"retry_after=60  seconds",
+			},
+			wantNotContain: []string{"omitted-req-tail", "\t", "\n", "\r"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				t.Helper()
+
+				for k, v := range tc.headers {
+					w.Header().Set(k, v)
+				}
+
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, err := w.Write([]byte(tc.body))
+					assert.Check(t, err)
+				}
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{
+				AppID:   testAppID1,
+				PrvKey:  testPrvKeyValid,
+				BaseURL: ts.URL,
+			})
+			assert.NilError(t, err)
+			trustTestServer(t, client, ts)
+
+			var res *logical.Response
+			switch tc.op {
+			case upstreamOpToken:
+				res, err = client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+			case upstreamOpInstallations:
+				res, err = client.ListInstallations(context.Background())
+			case upstreamOpRevoke:
+				res, err = client.RevokeToken(context.Background(), testToken)
+			default:
+				t.Fatalf("unexpected operation %q", tc.op)
+			}
+
+			if tc.wantSuccess {
+				assert.NilError(t, err)
+				assert.DeepEqual(t, res, &logical.Response{})
+				return
+			}
+
+			assert.Assert(t, is.Nil(res))
+			assert.Assert(t, err != nil)
+
+			if tc.wantExact != "" {
+				assert.Equal(t, err.Error(), tc.wantExact)
+			}
+
+			for _, substr := range tc.wantContains {
+				assert.ErrorContains(t, err, substr)
+			}
+
+			for _, forbidden := range tc.wantNotContain {
+				assert.Assert(t, !strings.Contains(err.Error(), forbidden),
+					"unexpected %q in error %q", forbidden, err.Error())
+			}
+		})
+	}
+
+	t.Run("StripsRawControlCharsAndInvalidUTF8InHeaders", func(t *testing.T) {
+		t.Parallel()
+
+		client, err := NewClient(&Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+
+		const omittedTail = "omitted-tail-marker"
+		hdr := make(http.Header)
+		hdr.Set("X-GitHub-Request-Id", "\nreq\r\x00id\xff"+strings.Repeat("x", maxErrorHeaderBytes)+omittedTail)
+		hdr.Set("Retry-After", "45\r\nInjected: header")
+
+		client.installationsClient.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Status:     "429 Too Many Requests",
+				Header:     hdr,
+				Body:       io.NopCloser(strings.NewReader("")),
+				Request:    req,
+			}, nil
+		})
+
+		res, err := client.Token(context.Background(), &tokenRequest{InstallationID: testInsID1})
+		assert.Assert(t, is.Nil(res))
+		assert.ErrorContains(t, err, "request_id=req  id\uFFFD")
+		assert.ErrorContains(t, err, "[truncated]")
+		assert.ErrorContains(t, err, "retry_after=45  Injected: header")
+		assert.Assert(t, !strings.Contains(err.Error(), "\n"))
+		assert.Assert(t, !strings.Contains(err.Error(), "\r"))
+		assert.Assert(t, !strings.Contains(err.Error(), "\x00"))
+		assert.Assert(t, !strings.Contains(err.Error(), omittedTail))
+	})
+}
+
 func TestClient_RevokeToken(t *testing.T) {
 	t.Parallel()
 

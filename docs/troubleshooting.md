@@ -49,16 +49,31 @@ sidesteps name-matching entirely.
 
 ## Token request fails with a GitHub API error (4xx/5xx)
 
-**Cause.** The engine forwards GitHub's own response when the access-token or installations
-request itself fails — a revoked App installation, an App with insufficient granted permissions
-for what was requested, a rate limit, or a genuine GitHub outage all surface this way. The error
-includes GitHub's HTTP status and a sanitised, bounded response body; see the
-[API reference](reference/api.md#get-githubinstallations).
+**Cause.** The engine forwards GitHub's own response when an access-token, installations or
+revocation call fails - a revoked App installation, an App with insufficient granted permissions
+for what was requested, a rate limit, clock skew on App JWT authentication, or a GitHub outage all
+surface this way. The error includes GitHub's HTTP status, a sanitised, bounded response body,
+`request_id` when GitHub sends `X-GitHub-Request-Id`, and `retry_after` or `ratelimit_reset` when
+GitHub signals a rate limit (`Retry-After` or `X-RateLimit-Reset` on HTTP 429, or HTTP 403 with
+`X-RateLimit-Remaining: 0` or `Retry-After`). The `vault_github_token_upstream_errors_total`
+counter in [Observability](observability.md#metrics) tracks these failures by `operation` and
+`reason`; see the [API reference](reference/api.md#get-githubinstallations).
 
-**Fix.** Read the embedded GitHub response body — it names the actual problem (e.g. "This app is
-not installed" vs. a permissions mismatch vs. a rate-limit message) far more specifically than
-this engine can. If it's a permission mismatch, check what the App is actually granted on GitHub
-against what was requested in `permissions`.
+**Fix.** Read the embedded GitHub response body and headers to isolate the cause:
+
+- **Request ID (`request_id`).** Quote this `X-GitHub-Request-Id` value when contacting GitHub
+  Support or correlating failures with GitHub's logs.
+- **Rate limits (`rate_limited`, `retry_after`, `ratelimit_reset`).** Wait until the `retry_after`
+  delay (seconds or HTTP date) or the `ratelimit_reset` Unix epoch timestamp passes before retrying.
+  Prefer `installation_id` over `org_name` on token requests so the engine avoids extra
+  `GET /app/installations` calls.
+- **Authentication errors (HTTP 401, `auth`).** On `token` or `installations` calls, check the
+  OpenBao host clock against NTP, because GitHub rejects App JWTs whose `iat` or `exp` falls
+  outside its clock-skew window, and verify `app_id` and `prv_key` match the GitHub App. On lease
+  revocation, HTTP 401 means the token is already expired or revoked and is treated as a success.
+- **Permissions or scope (`422` / `invalid`, `403` / `forbidden`).** Check what permissions and
+  repositories the App is granted on GitHub against what was requested in `permissions` or
+  `repositories`.
 
 ## Request fails: "certificate signed by unknown authority"
 
