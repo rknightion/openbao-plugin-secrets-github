@@ -60,6 +60,18 @@ not installed" vs. a permissions mismatch vs. a rate-limit message) far more spe
 this engine can. If it's a permission mismatch, check what the App is actually granted on GitHub
 against what was requested in `permissions`.
 
+## Request fails: "certificate signed by unknown authority"
+
+**Cause.** The plugin verifies HTTPS connections to `base_url` using the host's system root
+certificates. When `base_url` points to a GitHub Enterprise Server instance whose TLS certificate
+is signed by a private certificate authority (CA) that is not trusted on the OpenBao host,
+requests such as `github/installations` and `github/token` fail with
+`x509: certificate signed by unknown authority`.
+
+**Fix.** Add the private CA certificate to the OpenBao host's system trust store or set
+`SSL_CERT_FILE` for the OpenBao process, then restart OpenBao. See
+[Private CA trust for GitHub Enterprise Server](configuration.md#private-ca-trust-for-github-enterprise-server).
+
 ## Config appears wrong after a write, but the write "succeeded"
 
 **Cause.** A `github/config` write is a no-op if it doesn't actually change any value — nothing is

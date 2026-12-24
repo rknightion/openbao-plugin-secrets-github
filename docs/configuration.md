@@ -62,6 +62,15 @@ it reads as an empty string.
   field(s)) — every write path on this engine validates the request against its schema before
   doing anything else.
 
+## Private CA trust for GitHub Enterprise Server
+
+The engine has no CA certificate field in `github/config` and verifies `base_url` TLS certificates against the system root certificates. If your GitHub Enterprise Server instance uses a certificate signed by a private certificate authority (CA), make the CA certificate trusted using either option:
+
+- Add the CA certificate to the OpenBao host's system trust store.
+- Set `SSL_CERT_FILE` to the CA certificate file path in the OpenBao server environment.
+
+OpenBao launches the plugin binary on the OpenBao host and passes its environment to the plugin process. Either option applies to the entire OpenBao process, not a single engine mount, and requires an OpenBao restart to take effect.
+
 ## Example
 
 ```sh
