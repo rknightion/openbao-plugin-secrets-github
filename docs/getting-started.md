@@ -17,8 +17,9 @@ minting a first installation token.
 - A **GitHub App** already created and installed on the organization or repositories you want to
   issue tokens for. You need:
     - The App's **numeric App ID**.
-    - The App's **private key**, in PEM PKCS#1 `RSA PRIVATE KEY` format (the format GitHub
-      generates when you download the App's private key).
+    - The App's **private key**, a PEM-encoded RSA private key in PKCS#1 (`RSA PRIVATE KEY`,
+      the format GitHub generates when you download the App's private key) or PKCS#8
+      (`PRIVATE KEY`) format.
     - Either the **installation ID** (visible in the installation's settings URL) or the
       **organization name** the App is installed into.
 - The plugin binary registered in OpenBao's plugin catalog — see
@@ -41,9 +42,10 @@ bao write github/config \
     prv_key=@path/to/app-private-key.pem
 ```
 
-`prv_key` must be the App's private key in PEM PKCS#1 format — the engine rejects anything else at
-write time. See [Configuration](configuration.md) for every field, including `base_url` (for
-GitHub Enterprise Server) and `exclude_repository_metadata`.
+`prv_key` must be the App's PEM-encoded RSA private key in PKCS#1 (`RSA PRIVATE KEY`) or PKCS#8
+(`PRIVATE KEY`) format - the engine rejects anything else at write time. See
+[Configuration](configuration.md) for every field, including `base_url` (for GitHub Enterprise
+Server) and `exclude_repository_metadata`.
 
 Confirm it took:
 
@@ -51,7 +53,13 @@ Confirm it took:
 bao read github/config
 ```
 
-The response never echoes the private key back — a configured key reads as `<configured>`.
+The response never echoes the private key back - a configured key reads as `<configured>`.
+
+Confirm that GitHub accepts the configured App ID, private key, and endpoint:
+
+```sh
+bao read github/installations
+```
 
 ## 3. Mint a token
 

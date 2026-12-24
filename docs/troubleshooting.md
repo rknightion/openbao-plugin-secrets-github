@@ -9,14 +9,16 @@ reader: operator
 
 ## Config write rejected: "unable to parse private key" / "key is not a PEM formatted RSA private key"
 
-**Cause.** `github/config`'s `prv_key` field must decode as a PEM block of type
-`RSA PRIVATE KEY` (PKCS#1), and that block must itself parse as a valid RSA private key. A key in
-PKCS#8 (`BEGIN PRIVATE KEY`) format, a key with stray whitespace or line-ending corruption from
-copy-paste, or a non-key file entirely will fail this check.
+**Cause.** `github/config`'s `prv_key` field must decode as a single PEM block of type
+`RSA PRIVATE KEY` (PKCS#1) or `PRIVATE KEY` (PKCS#8), and that block must parse as an unencrypted
+RSA private key. Non-RSA keys (such as ECDSA or Ed25519), password-protected keys, trailing data
+after the PEM block, stray whitespace or line-ending corruption from copy-paste, or a non-key file
+will fail this check.
 
-**Fix.** Use the private key exactly as GitHub generates it when you download it from the App's
-settings page. When passing it on the CLI, use `prv_key=@path/to/key.pem` so the file's bytes are
-read directly rather than retyped or re-escaped.
+**Fix.** Supply an unencrypted PEM-encoded RSA private key in PKCS#1 (`RSA PRIVATE KEY`) or
+PKCS#8 (`PRIVATE KEY`) format, such as the key GitHub generates when you download it from the
+App's settings page. When passing it on the CLI, use `prv_key=@path/to/key.pem` so the file's
+bytes are read directly rather than retyped or re-escaped.
 
 ## Config write rejected: "app_id must be a positive integer"
 

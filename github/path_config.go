@@ -23,7 +23,7 @@ const (
 	keyAppID                      = "app_id"
 	descAppID                     = "Application ID of the GitHub App."
 	keyPrvKey                     = "prv_key"
-	descPrvKey                    = "Private key for signing GitHub access token requests (JWTs)."
+	descPrvKey                    = "PEM-encoded RSA private key (PKCS#1 or PKCS#8) for signing GitHub access token requests (JWTs)."
 	keyBaseURL                    = "base_url"
 	descBaseURL                   = "HTTPS base URL for API requests (defaults to the public GitHub API)."
 	keyExcludeRepositoryMetadata  = "exclude_repository_metadata"
@@ -37,7 +37,7 @@ Configure the GitHub secrets plugin.
 var pathConfigHelpDesc = fmt.Sprintf(`
 Configure the GitHub secrets plugin using the above parameters.
 
-NOTE: %q must be in PEM PKCS#1 RSAPrivateKey format.`, keyPrvKey)
+NOTE: %q must be a PEM-encoded RSA private key in PKCS#1 (RSA PRIVATE KEY) or PKCS#8 (PRIVATE KEY) format.`, keyPrvKey)
 
 // pathConfig defines the /github/config base path on the backend.
 func (b *backend) pathConfig() *framework.Path {
