@@ -24,8 +24,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the docs
-        uses: rknightion/.github/.github/actions/docs-check@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
-      - uses: rknightion/.github/.github/actions/setup-go@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
+        uses: rknightion/.github/.github/actions/docs-check@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
+      - uses: rknightion/.github/.github/actions/setup-go@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
         with:
           scope: test
           save: 'true'
@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
+      - uses: rknightion/.github/.github/actions/setup-go@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -85,7 +85,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
+      - uses: rknightion/.github/.github/actions/setup-go@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -101,7 +101,7 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
 
   # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
   zizmor:
@@ -109,7 +109,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@848b7e8bd695d80eee75a85dab9ed7deb7db140f # v1.64.3
+    uses: rknightion/.github/.github/workflows/zizmor.yml@48053f28285f785efb61965a7dbb265e4cc76e90 # v1.64.4
     with:
       enforce: true
 
