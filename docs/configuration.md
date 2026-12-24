@@ -71,6 +71,11 @@ The engine has no CA certificate field in `github/config` and verifies `base_url
 
 OpenBao launches the plugin binary on the OpenBao host and passes its environment to the plugin process. Either option applies to the entire OpenBao process, not a single engine mount, and requires an OpenBao restart to take effect.
 
+## GitHub API connections
+
+The engine attempts HTTP/2 for HTTPS connections and closes idle connections after `90s`.
+Lease revocations reuse a shared transport; each lease retains its own revocation URL.
+
 ## Example
 
 ```sh

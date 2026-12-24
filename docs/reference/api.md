@@ -83,8 +83,9 @@ unauthenticated). Only `GET` (`bao read`) is supported.
 
 **Response:** a map of GitHub account or organization login names (`account.login`, string) to their
 numeric App installation IDs (`id`, int). The engine follows GitHub `Link` (`rel="next"`)
-pagination headers automatically and combines the pages into a single response. The lookup also
-runs when you request a token using `org_name`, stopping after the first page that holds a match.
+pagination headers automatically and combines the pages into a single response. The first request
+asks for `per_page=100`. The lookup also runs when you request a token using `org_name`, stopping
+after the first page that holds a match.
 
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
