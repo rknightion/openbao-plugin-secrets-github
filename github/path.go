@@ -92,3 +92,52 @@ func setConstraints(d *framework.FieldData, c *tokenConstraints) error {
 
 	return nil
 }
+
+// tokenRequestFields returns a fresh field schema map for endpoints that accept
+// GitHub installation token scope parameters.
+func tokenRequestFields() map[string]*framework.FieldSchema {
+	return map[string]*framework.FieldSchema{
+		keyInstallationID: {
+			Type:        framework.TypeInt,
+			Description: descInstallationID,
+		},
+		keyOrgName: {
+			Type:        framework.TypeString,
+			Description: descOrgName,
+		},
+		keyRepos: {
+			Type:        framework.TypeCommaStringSlice,
+			Description: descRepos,
+		},
+		keyRepoIDs: {
+			Type:        framework.TypeCommaIntSlice,
+			Description: descRepoIDs,
+		},
+		keyPerms: {
+			Type:        framework.TypeKVPairs,
+			Description: descPerms,
+		},
+	}
+}
+
+// parseTokenRequest extracts and validates a tokenRequest from d.
+func parseTokenRequest(d *framework.FieldData) (*tokenRequest, error) {
+	tokReq := &tokenRequest{
+		InstallationID: d.Get(keyInstallationID).(int),
+		OrgName:        d.Get(keyOrgName).(string),
+	}
+
+	if tokReq.InstallationID == 0 && tokReq.OrgName == "" {
+		return nil, fmt.Errorf(
+			"%s or %s is a required parameter",
+			keyInstallationID,
+			keyOrgName,
+		)
+	}
+
+	if err := setConstraints(d, &tokReq.tokenConstraints); err != nil {
+		return nil, err
+	}
+
+	return tokReq, nil
+}
