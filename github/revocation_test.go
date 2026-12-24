@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/prometheus/client_golang/prometheus"
@@ -598,4 +601,108 @@ func testRevokeMetricCount(t *testing.T, success string) uint64 {
 	}
 
 	return 0
+}
+
+func TestRevokeConnectionReuse(t *testing.T) {
+	t.Parallel()
+
+	var (
+		mu      sync.Mutex
+		newConn int
+		states  = make(map[net.Conn]http.ConnState)
+		notify  = make(chan struct{}, 1)
+	)
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete && r.URL.Path == "/installation/token" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		},
+	))
+	ts.Config.ConnState = func(c net.Conn, state http.ConnState) {
+		mu.Lock()
+		if state == http.StateNew {
+			newConn++
+		}
+		states[c] = state
+		mu.Unlock()
+
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+	ts.Start()
+	t.Cleanup(ts.Close)
+
+	countState := func(want http.ConnState) int {
+		mu.Lock()
+		defer mu.Unlock()
+
+		count := 0
+		for _, state := range states {
+			if state == want {
+				count++
+			}
+		}
+
+		return count
+	}
+
+	waitForState := func(want http.ConnState, minCount int) {
+		t.Helper()
+
+		timer := time.NewTimer(2 * time.Second)
+		defer timer.Stop()
+
+		for {
+			if got := countState(want); got >= minCount {
+				return
+			}
+
+			select {
+			case <-notify:
+			case <-timer.C:
+				t.Fatalf("timed out waiting for %d connections in state %s (got %d)", minCount, want, countState(want))
+			}
+		}
+	}
+
+	ctx := context.Background()
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+
+	const revocations = 5
+	for range revocations {
+		r, err := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.RevokeOperation,
+			Secret: &logical.Secret{
+				InternalData: map[string]any{
+					"secret_type":    backendSecretType,
+					keyRevocationURL: ts.URL + "/installation/token",
+				},
+			},
+			Data: map[string]any{
+				"token": testToken,
+			},
+		})
+		assert.NilError(t, err)
+		assert.DeepEqual(t, r, &logical.Response{})
+	}
+
+	mu.Lock()
+	gotNew := newConn
+	mu.Unlock()
+	assert.Equal(t, gotNew, 1)
+
+	waitForState(http.StateIdle, 1)
+	assert.Equal(t, countState(http.StateClosed), 0)
+
+	b.Cleanup(ctx)
+	waitForState(http.StateClosed, 1)
 }

@@ -2133,6 +2133,53 @@ func TestClient_Token_LeaseLifecycle(t *testing.T) {
 	}
 }
 
+func TestNewHTTPTransportHTTP2(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+
+	serverTransport, ok := ts.Client().Transport.(*http.Transport)
+	assert.Assert(t, ok)
+
+	serverTLS := serverTransport.TLSClientConfig
+
+	cases := []struct {
+		name      string
+		transport *http.Transport
+	}{
+		{name: "Direct", transport: newHTTPTransport()},
+		{name: "Cloned", transport: newHTTPTransport().Clone()},
+	}
+
+	for _, tc := range cases {
+		tc.transport.TLSClientConfig = serverTLS.Clone()
+
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL, nil)
+			assert.NilError(t, err)
+
+			client := &http.Client{
+				Timeout:   requestTimeout,
+				Transport: tc.transport,
+			}
+
+			resp, err := client.Do(req)
+			assert.NilError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+
+			assert.Equal(t, resp.ProtoMajor, 2)
+			assert.Equal(t, resp.Proto, "HTTP/2.0")
+		})
+	}
+}
+
 func TestClient_RevokeToken_RejectsEmptyToken(t *testing.T) {
 	t.Parallel()
 

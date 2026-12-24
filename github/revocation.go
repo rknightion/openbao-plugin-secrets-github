@@ -47,11 +47,10 @@ func (b *backend) Revoke(
 		return nil, errMissingRevocationURL
 	}
 
-	client, err := newRevocationClient(raw, b.allowInsecureHTTP)
+	client, err := newRevocationClient(raw, b.allowInsecureHTTP, b.revocationTransport)
 	if err != nil {
 		return nil, err
 	}
-	defer client.CloseIdleConnections()
 
 	return client.RevokeToken(ctx, token)
 }
