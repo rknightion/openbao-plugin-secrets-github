@@ -60,7 +60,7 @@ func (c *Config) Update(d *framework.FieldData) (bool, error) {
 	return c.update(d, false)
 }
 
-func (c *Config) update(d *framework.FieldData, allowInsecureHTTP bool) (bool, error) { //nolint:cyclop
+func (c *Config) update(d *framework.FieldData, allowInsecureHTTP bool) (bool, error) {
 	if d == nil {
 		// NOTE: Use of the path framework ensures `d` is never nil.
 		return false, errFieldDataNil
@@ -128,7 +128,7 @@ func validateBaseURLUpdate(
 ) (string, error) {
 	nv, err := parseBaseURL(rawBaseURL, allowInsecureHTTP)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", errUnableToParseBaseURL, err)
+		return "", fmt.Errorf("%w: %w", errUnableToParseBaseURL, err)
 	}
 
 	// The client signs JWTs with the stored key and sends them to the base URL.
@@ -194,7 +194,7 @@ func validatePrvKeyStr(k string) error {
 	}
 
 	if _, err := x509.ParsePKCS1PrivateKey(pemKey.Bytes); err != nil {
-		return fmt.Errorf("%s: %w", errUnableToParsePrvKey, err)
+		return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
 	}
 
 	return nil

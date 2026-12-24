@@ -4,6 +4,7 @@ package github
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -744,7 +745,12 @@ func testExpiredTokenRejected(t *testing.T, hasRevokedToken func(string) bool) {
 }
 
 func testMetricsBoundedCardinality(t *testing.T) {
-	req, err := http.NewRequest(http.MethodGet, vaultAddr+"/v1/github/"+pathPatternMetrics, nil)
+	req, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodGet,
+		vaultAddr+"/v1/github/"+pathPatternMetrics,
+		nil,
+	)
 	assert.NilError(t, err)
 
 	// /github/metrics is unauthenticated; intentionally omit X-Vault-Token.
@@ -793,12 +799,17 @@ func vaultDo(
 			return nil, err
 		}
 
-		req, err = http.NewRequest(method, vaultAddr+endpoint, bytes.NewReader(b))
+		req, err = http.NewRequestWithContext(
+			context.Background(),
+			method,
+			vaultAddr+endpoint,
+			bytes.NewReader(b),
+		)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		req, err = http.NewRequest(method, vaultAddr+endpoint, nil)
+		req, err = http.NewRequestWithContext(context.Background(), method, vaultAddr+endpoint, nil)
 		if err != nil {
 			return nil, err
 		}

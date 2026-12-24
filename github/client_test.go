@@ -213,7 +213,8 @@ func TestClient_Token(t *testing.T) {
 					"expires_at": testTokenExp,
 				})
 				w.WriteHeader(http.StatusCreated)
-				w.Write(body)
+				_, err := w.Write(body)
+				assert.Check(t, err)
 			}),
 			res: &logical.Response{
 				Data: map[string]any{
@@ -260,7 +261,8 @@ func TestClient_Token(t *testing.T) {
 					},
 				})
 				w.WriteHeader(http.StatusCreated)
-				w.Write(body)
+				_, err := w.Write(body)
+				assert.Check(t, err)
 			}),
 			res: &logical.Response{
 				Data: map[string]any{
@@ -371,7 +373,8 @@ func TestClient_Token(t *testing.T) {
 						},
 					})
 					w.WriteHeader(http.StatusOK)
-					w.Write(body)
+					_, err := w.Write(body)
+					assert.Check(t, err)
 
 				case http.MethodPost:
 					assert.Equal(t, r.URL.Path, fmt.Sprintf("/%s", testPath))
@@ -383,7 +386,8 @@ func TestClient_Token(t *testing.T) {
 						"expires_at": testTokenExp,
 					})
 					w.WriteHeader(http.StatusCreated)
-					w.Write(body)
+					_, err := w.Write(body)
+					assert.Check(t, err)
 				}
 			}),
 			res: &logical.Response{
@@ -417,7 +421,8 @@ func TestClient_Token(t *testing.T) {
 						},
 					})
 					w.WriteHeader(http.StatusOK)
-					w.Write(body)
+					_, err := w.Write(body)
+					assert.Check(t, err)
 				case http.MethodPost:
 					assert.Equal(t, r.URL.Path, fmt.Sprintf("/%s", testPath))
 					assert.Assert(t, r.Header.Get("Authorization") != "")
@@ -428,7 +433,8 @@ func TestClient_Token(t *testing.T) {
 						"expires_at": testTokenExp,
 					})
 					w.WriteHeader(http.StatusCreated)
-					w.Write(body)
+					_, err := w.Write(body)
+					assert.Check(t, err)
 				}
 			}),
 			res: &logical.Response{
@@ -461,7 +467,8 @@ func TestClient_Token(t *testing.T) {
 					},
 				})
 				w.WriteHeader(http.StatusOK)
-				w.Write(body)
+				_, err := w.Write(body)
+				assert.Check(t, err)
 			}),
 			err: errAppNotInstalled,
 		},
@@ -756,7 +763,7 @@ func TestNewClient_WithProxy(t *testing.T) {
 		t.Fatalf("Expected *http.Transport, got %T", httpClient.Transport)
 	}
 
-	req, err := http.NewRequest("GET", "http://example.com", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://example.com", nil)
 	assert.NilError(t, err)
 
 	proxy, err := transport.Proxy(req)
@@ -1688,7 +1695,7 @@ func TestClient_FetchInstallations_Pagination(t *testing.T) {
 	})
 }
 
-func TestClient_FetchInstallations_Limits(t *testing.T) { //nolint:funlen
+func TestClient_FetchInstallations_Limits(t *testing.T) {
 	t.Parallel()
 
 	type testCase struct {

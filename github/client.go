@@ -128,7 +128,7 @@ func newClient(config *Config, allowInsecureHTTP bool) (*Client, error) {
 
 	baseURL, err := parseBaseURL(config.BaseURL, allowInsecureHTTP)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errParsingBaseURL, err)
+		return nil, fmt.Errorf("%w: %w", errParsingBaseURL, err)
 	}
 
 	// Ensure baseURL has a trailing slash so ResolveReference preserves any
@@ -275,7 +275,7 @@ func originPort(u *url.URL) string {
 func parseRevocationURL(allowInsecureHTTP bool, rawRevocationURL string) (*url.URL, error) {
 	revocationURL, err := parseBaseURL(rawRevocationURL, allowInsecureHTTP)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errInvalidRevocationURL, err)
+		return nil, fmt.Errorf("%w: %w", errInvalidRevocationURL, err)
 	}
 
 	if revocationURL.User != nil || revocationURL.RawQuery != "" ||
@@ -386,10 +386,10 @@ func (c *Client) Token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	return c.token(ctx, tokReq)
 }
 
-func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Response, error) { //nolint:cyclop,funlen
+func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Response, error) {
 	accessTokenURL, err := c.accessTokenURLForInstallationID(tokReq.InstallationID)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errUnableToBuildAccessTokenURL, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToBuildAccessTokenURL, err)
 	}
 
 	// Marshal a request body of token constraints, if any.
@@ -401,7 +401,7 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	// Build the token HTTP request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, accessTokenURL.String(), body)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errUnableToBuildAccessTokenReq, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToBuildAccessTokenReq, err)
 	}
 
 	req.Header.Set("User-Agent", projectName)
@@ -413,14 +413,14 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	// Perform the request, re-using the shared transport.
 	res, err := c.installationsClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errUnableToCreateAccessToken, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToCreateAccessToken, err)
 	}
 
-	defer res.Body.Close() //nolint:errcheck
+	defer res.Body.Close()
 
 	if statusCode(res.StatusCode).Unsuccessful() {
 		return nil, fmt.Errorf(
-			"%s: %w",
+			"%w: %w",
 			errUnableToCreateAccessToken,
 			boundedUpstreamError(res.Status, res.Body),
 		)
@@ -428,7 +428,7 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 
 	var resData map[string]any
 	if _, err = decodeBoundedJSON(res.Body, maxAccessTokenResponseBytes, &resData); err != nil {
-		return nil, fmt.Errorf("%w: %v", errUnableToDecodeAccessTokenRes, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToDecodeAccessTokenRes, err)
 	}
 
 	tokenStr, ok := resData["token"].(string)
@@ -489,7 +489,7 @@ func parseTokenTTL(rawExpiresAt any) (time.Duration, error) {
 
 	expiresAtTime, err := time.Parse(time.RFC3339, expiresAtStr)
 	if err != nil {
-		return 0, fmt.Errorf("%s: %w", errInvalidTokenExpiry, err)
+		return 0, fmt.Errorf("%w: %w", errInvalidTokenExpiry, err)
 	}
 
 	ttl := time.Until(expiresAtTime)
@@ -632,7 +632,7 @@ func (c *Client) fetchInstallationsWithLimits(
 			responseBytes,
 			limits,
 		); err != nil {
-			return nil, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+			return nil, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
 		}
 
 		seenPageURLs[installationPageKey(pageURL)] = struct{}{}
@@ -651,7 +651,7 @@ func (c *Client) fetchInstallationsWithLimits(
 		if err != nil {
 			if errors.Is(err, errResponseBodyTooLarge) && pageBodyLimit < limits.maxPageBytes {
 				return nil, fmt.Errorf(
-					"%s: %w: maximum is %d bytes",
+					"%w: %w: maximum is %d bytes",
 					errUnableToGetInstallations,
 					errInstallationAggregateBodyLimit,
 					limits.maxTotalBytes,
@@ -659,7 +659,7 @@ func (c *Client) fetchInstallationsWithLimits(
 			}
 
 			if cause := contextCause(fetchCtx); errors.Is(cause, errInstallationPaginationTimeout) {
-				return nil, fmt.Errorf("%s: %w", errUnableToGetInstallations, cause)
+				return nil, fmt.Errorf("%w: %w", errUnableToGetInstallations, cause)
 			}
 
 			return nil, err
@@ -693,14 +693,14 @@ func (c *Client) fetchInstallationsPage(
 	// Perform the request, re-using the client's shared transport.
 	res, err := c.installationsClient.Do(req)
 	if err != nil {
-		return nil, "", 0, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+		return nil, "", 0, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
 	}
 
-	defer res.Body.Close() //nolint:errcheck
+	defer res.Body.Close()
 
 	if statusCode(res.StatusCode).Unsuccessful() {
 		return nil, "", 0, fmt.Errorf(
-			"%s: %w",
+			"%w: %w",
 			errUnableToGetInstallations,
 			boundedUpstreamError(res.Status, res.Body),
 		)
@@ -712,12 +712,12 @@ func (c *Client) fetchInstallationsPage(
 		entryLimit,
 	)
 	if err != nil {
-		return nil, "", responseBytes, fmt.Errorf("%s: %w", errUnableToDecodeInstallationsRes, err)
+		return nil, "", responseBytes, fmt.Errorf("%w: %w", errUnableToDecodeInstallationsRes, err)
 	}
 
 	nextPageURL, err := getNextPageURL(res.Header.Get("Link"), linkHeaderLimit)
 	if err != nil {
-		return nil, "", responseBytes, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+		return nil, "", responseBytes, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
 	}
 
 	if nextPageURL != "" {
@@ -725,7 +725,7 @@ func (c *Client) fetchInstallationsPage(
 
 		next, err := c.resolveAPIURL(base, nextPageURL)
 		if err != nil {
-			return nil, "", responseBytes, fmt.Errorf("%s: %w", errUnableToGetInstallations, err)
+			return nil, "", responseBytes, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
 		}
 
 		nextPageURL = next.String()
@@ -919,7 +919,7 @@ func (c *Client) resolveAPIURL(baseURL *url.URL, reference string) (*url.URL, er
 
 	referenceURL, err := url.Parse(reference)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errInvalidAPIURL, err)
+		return nil, fmt.Errorf("%w: %w", errInvalidAPIURL, err)
 	}
 
 	resolvedURL := baseURL.ResolveReference(referenceURL)
@@ -984,7 +984,7 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 	// Build the revocation request.
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, c.revocationURL.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errUnableToBuildAccessTokenRevReq, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToBuildAccessTokenRevReq, err)
 	}
 
 	req.Header.Set("User-Agent", projectName)
@@ -993,14 +993,14 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 	// Perform the request, re-using the shared transport.
 	res, err := c.revocationClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", errUnableToRevokeAccessToken, err)
+		return nil, fmt.Errorf("%w: %w", errUnableToRevokeAccessToken, err)
 	}
 
-	defer res.Body.Close() //nolint:errcheck
+	defer res.Body.Close()
 
 	if !statusCode(res.StatusCode).Revoked() {
 		return nil, fmt.Errorf(
-			"%s: %w",
+			"%w: %w",
 			errUnableToRevokeAccessToken,
 			boundedUpstreamError(res.Status, res.Body),
 		)

@@ -230,7 +230,7 @@ func (b *backend) pathPermissionSetDelete(
 
 	_, err := getPermissionSet(ctx, psName, req.Storage)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", errUnableToGetPermissionSet, psName, err)
+		return nil, fmt.Errorf("%w %s: %w", errUnableToGetPermissionSet, psName, err)
 	}
 
 	if err = req.Storage.Delete(ctx, fmt.Sprintf("permissionset/%s", psName)); err != nil {

@@ -121,7 +121,7 @@ func (b *backend) pathMetricsRead(
 	if err != nil || len(metricsFamilies) == 0 {
 		res.Data[logical.HTTPRawBody] = fmt.Sprintf("%s: %s", errNoMetricsToDecode, err)
 
-		return res, fmt.Errorf("%s: %w", errNoMetricsToDecode, err)
+		return res, fmt.Errorf("%w: %w", errNoMetricsToDecode, err)
 	}
 
 	buf := new(bytes.Buffer)
@@ -133,7 +133,7 @@ func (b *backend) pathMetricsRead(
 		if err = expfmt.NewEncoder(buf, text).Encode(mf); err != nil {
 			res.Data[logical.HTTPRawBody] = fmt.Sprintf("%s: %s", errFailedMetricsEncoding, err)
 
-			return res, fmt.Errorf("%s: %w", errFailedMetricsEncoding, err)
+			return res, fmt.Errorf("%w: %w", errFailedMetricsEncoding, err)
 		}
 	}
 

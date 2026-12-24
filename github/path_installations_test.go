@@ -78,7 +78,8 @@ func testBackendPathInstallations(t *testing.T, op logical.Operation) {
 				t.Helper()
 
 				w.WriteHeader(http.StatusOK)
-				w.Write([]byte(installationsJSON))
+				_, err := w.Write([]byte(installationsJSON))
+				assert.Check(t, err)
 			}),
 		)
 		defer ts.Close()
@@ -191,10 +192,12 @@ func testBackendPathInstallations(t *testing.T, op logical.Operation) {
 				switch r.URL.Query().Get("page") {
 				case "2":
 					w.WriteHeader(http.StatusOK)
-					w.Write([]byte(secondPage))
+					_, err := w.Write([]byte(secondPage))
+					assert.Check(t, err)
 				default:
 					w.WriteHeader(http.StatusOK)
-					w.Write([]byte(firstPage))
+					_, err := w.Write([]byte(firstPage))
+					assert.Check(t, err)
 				}
 			}),
 		)

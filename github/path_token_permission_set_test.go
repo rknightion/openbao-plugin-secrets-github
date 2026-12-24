@@ -37,7 +37,8 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 					"expires_at": testTokenExp,
 				})
 				w.WriteHeader(http.StatusCreated)
-				w.Write(body)
+				_, err := w.Write(body)
+				assert.Check(t, err)
 			}),
 		)
 		defer ts.Close()
@@ -96,7 +97,8 @@ func testBackendPathTokenPermissionSetWrite(t *testing.T, op logical.Operation) 
 					"expires_at": testTokenExp,
 				})
 				w.WriteHeader(http.StatusCreated)
-				w.Write(body)
+				_, err := w.Write(body)
+				assert.Check(t, err)
 			}),
 		)
 		defer ts.Close()

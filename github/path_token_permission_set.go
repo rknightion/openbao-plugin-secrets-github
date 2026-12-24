@@ -77,7 +77,7 @@ func (b *backend) pathTokenPermissionSetWrite(
 
 	ps, err := getPermissionSet(ctx, psName, req.Storage)
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w", errUnableToGetPermissionSet, psName, err)
+		return nil, fmt.Errorf("%w %s: %w", errUnableToGetPermissionSet, psName, err)
 	}
 
 	if ps == nil {
