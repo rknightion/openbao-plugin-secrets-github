@@ -79,12 +79,37 @@ Lists GitHub App installations associated with the configured App. Requires norm
 authentication and policy authorization (unlike `github/info` and `github/metrics`, it is not
 unauthenticated). Only `GET` (`bao read`) is supported.
 
-**Parameters:** none. Any supplied field is rejected with HTTP 400 (`unknown field` / `unknown fields`).
+**Parameters:**
 
-**Response:** a map of GitHub account or organization login names (`account.login`, string) to their
-numeric App installation IDs (`id`, int). The engine follows GitHub `Link` (`rel="next"`)
-pagination headers automatically and combines the pages into a single response. The lookup also
-runs when you request a token using `org_name`, stopping after the first page that holds a match.
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `detailed` | bool | no | `false` | When `true`, returns installation metadata (`id`, `account_type`, `repository_selection`, `permissions`, `suspended_at`) for each login instead of installation IDs only. |
+
+Any other supplied field is rejected with HTTP 400 (`unknown field` / `unknown fields`).
+
+**Response:**
+
+By default (`detailed=false` or omitted), returns a map of GitHub account or organisation login
+names (`account.login`, string) to their numeric App installation IDs (`id`, int).
+
+When `detailed=true`, keeps the account login as the map key and returns an object for each
+installation with these fields:
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | int | Numeric App installation ID. |
+| `account_type` | string | GitHub account type (`Organization` or `User`). |
+| `repository_selection` | string | Repository scope granted to the installation (`all` or `selected`). |
+| `permissions` | map[string]string | Granted GitHub App permissions mapped to access level (`read`, `write`, or `admin`). |
+| `suspended_at` | string or `null` | Suspension timestamp if the installation is suspended, or `null` otherwise. |
+
+Anyone whose OpenBao policy allows reading `github/installations` can also read the App's
+granted permissions with `detailed=true` (no token or key material is returned).
+
+The engine follows GitHub `Link` (`rel="next"`) pagination headers automatically and combines the
+pages into a single response for both default and detailed reads, making no extra GitHub API
+requests. The lookup also runs when you request a token using `org_name`, stopping after the first
+page that holds a match.
 
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to

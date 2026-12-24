@@ -71,9 +71,12 @@ counter in [Observability](observability.md#metrics) tracks these failures by `o
   OpenBao host clock against NTP, because GitHub rejects App JWTs whose `iat` or `exp` falls
   outside its clock-skew window, and verify `app_id` and `prv_key` match the GitHub App. On lease
   revocation, HTTP 401 means the token is already expired or revoked and is treated as a success.
-- **Permissions or scope (`422` / `invalid`, `403` / `forbidden`).** Check what permissions and
-  repositories the App is granted on GitHub against what was requested in `permissions` or
-  `repositories`.
+- **Permissions or scope (`422` / `invalid`, `403` / `forbidden`).** Run
+  `bao read github/installations detailed=true` (see
+  [Reference: API](reference/api.md#get-githubinstallations)) to inspect each installation's
+  granted `permissions`, `repository_selection`, and `suspended_at` status, then check them against
+  what was requested in `permissions` or `repositories` (or whether the installation is
+  suspended).
 
 ## Request fails: "certificate signed by unknown authority"
 

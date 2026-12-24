@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -569,6 +570,17 @@ func hashedTokenFromValue(token any) (string, bool) {
 // account names and the values are corresponding installation IDs. In case of
 // an error during the fetch operation, it returns nil and the error.
 func (c *Client) ListInstallations(ctx context.Context) (*logical.Response, error) {
+	return c.listInstallations(ctx, false)
+}
+
+// ListInstallationsDetailed retrieves a list of App installations associated
+// with the client, returning metadata (id, account_type, repository_selection,
+// permissions, and suspended_at) keyed by account login.
+func (c *Client) ListInstallationsDetailed(ctx context.Context) (*logical.Response, error) {
+	return c.listInstallations(ctx, true)
+}
+
+func (c *Client) listInstallations(ctx context.Context, detailed bool) (*logical.Response, error) {
 	instResult, err := c.fetchInstallations(ctx)
 	if err != nil {
 		return nil, err
@@ -576,7 +588,28 @@ func (c *Client) ListInstallations(ctx context.Context) (*logical.Response, erro
 
 	installations := make(map[string]any, len(instResult))
 	for _, v := range instResult {
-		installations[v.Account.Login] = v.ID
+		if !detailed {
+			installations[v.Account.Login] = v.ID
+			continue
+		}
+
+		permissions := map[string]string{}
+		if v.Permissions != nil {
+			permissions = maps.Clone(v.Permissions)
+		}
+
+		var suspendedAt any
+		if v.SuspendedAt != nil {
+			suspendedAt = *v.SuspendedAt
+		}
+
+		installations[v.Account.Login] = map[string]any{
+			"id":                   v.ID,
+			"account_type":         v.Account.Type,
+			"repository_selection": v.RepositorySelection,
+			"permissions":          permissions,
+			"suspended_at":         suspendedAt,
+		}
 	}
 
 	return &logical.Response{Data: installations}, nil
@@ -1122,14 +1155,18 @@ func getNextPageURL(linkHeader string, linkHeaderLimit int) (string, error) {
 	return "", nil
 }
 
-// Model the parts of a installations list response that we care about.
+// Model the parts of an installations list response that we care about.
 type (
 	account struct {
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	}
 	installation struct {
-		Account account `json:"account"`
-		ID      int     `json:"id"`
+		Account             account           `json:"account"`
+		ID                  int               `json:"id"`
+		RepositorySelection string            `json:"repository_selection"`
+		Permissions         map[string]string `json:"permissions"`
+		SuspendedAt         *string           `json:"suspended_at"`
 	}
 )
 

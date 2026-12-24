@@ -2,8 +2,10 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -105,7 +107,177 @@ func testBackendPathInstallations(t *testing.T, op logical.Operation) {
 		assert.NilError(t, err)
 
 		assert.Assert(t, r != nil)
-		assert.Assert(t, len(r.Data) > 0)
+		assert.DeepEqual(t, r.Data, map[string]any{"octocat": 1})
+	})
+
+	t.Run("DetailedFalse", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		var requests atomic.Int32
+		ts := httptest.NewTLSServer(http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) {
+				t.Helper()
+				requests.Add(1)
+				w.WriteHeader(http.StatusOK)
+				_, err := w.Write([]byte(installationsJSON))
+				assert.Check(t, err)
+			}),
+		)
+		defer ts.Close()
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: ts.URL,
+			},
+		})
+		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
+
+		for _, detailedVal := range []any{false, "false"} {
+			r, err := b.HandleRequest(context.Background(), &logical.Request{
+				Storage:   storage,
+				Operation: op,
+				Path:      pathPatternInstallations,
+				Data:      map[string]any{keyDetailed: detailedVal},
+			})
+			assert.NilError(t, err)
+			assert.Assert(t, r != nil)
+			assert.DeepEqual(t, r.Data, map[string]any{"octocat": 1})
+		}
+
+		assert.Equal(t, requests.Load(), int32(2))
+	})
+
+	t.Run("DetailedTrue", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		const detailedInstallationsJSON = `[
+  {
+    "id": 1,
+    "account": {
+      "login": "octocat",
+      "type": "User"
+    },
+    "repository_selection": "selected",
+    "permissions": {
+      "checks": "write",
+      "metadata": "read",
+      "contents": "read"
+    },
+    "suspended_at": null
+  },
+  {
+    "id": 2,
+    "account": {
+      "login": "octocorp",
+      "type": "Organization"
+    },
+    "repository_selection": "all",
+    "permissions": null,
+    "suspended_at": "2024-01-02T03:04:05Z"
+  }
+]`
+
+		ts := httptest.NewTLSServer(http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) {
+				t.Helper()
+
+				w.WriteHeader(http.StatusOK)
+				_, err := w.Write([]byte(detailedInstallationsJSON))
+				assert.Check(t, err)
+			}),
+		)
+		defer ts.Close()
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: ts.URL,
+			},
+		})
+		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
+
+		r, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternInstallations,
+			Data:      map[string]any{keyDetailed: "true"},
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, r != nil)
+		assert.DeepEqual(t, r.Data, map[string]any{
+			"octocat": map[string]any{
+				"id":                   1,
+				"account_type":         "User",
+				"repository_selection": "selected",
+				"permissions": map[string]string{
+					"checks":   "write",
+					"metadata": "read",
+					"contents": "read",
+				},
+				"suspended_at": nil,
+			},
+			"octocorp": map[string]any{
+				"id":                   2,
+				"account_type":         "Organization",
+				"repository_selection": "all",
+				"permissions":          map[string]string{},
+				"suspended_at":         "2024-01-02T03:04:05Z",
+			},
+		})
+
+		rawJSON, err := json.Marshal(r.Data)
+		assert.NilError(t, err)
+		var decoded map[string]any
+		assert.NilError(t, json.Unmarshal(rawJSON, &decoded))
+		octocat := decoded["octocat"].(map[string]any)
+		_, hasSuspendedAt := octocat["suspended_at"]
+		assert.Assert(t, hasSuspendedAt)
+		assert.Assert(t, octocat["suspended_at"] == nil)
+	})
+
+	t.Run("UnknownFieldRejected", func(t *testing.T) {
+		t.Parallel()
+
+		testFieldValidation(t, op, pathPatternInstallations)
+
+		b, storage := testBackend(t)
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternInstallations,
+			Data: map[string]any{
+				keyDetailed: true,
+				"extra":     "bad",
+			},
+		})
+		assert.ErrorContains(t, err, "unknown field: extra")
+
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternInstallations,
+			Data: map[string]any{
+				keyDetailed: "not-a-bool",
+			},
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, resp != nil && resp.IsError())
+		assert.ErrorContains(t, resp.Error(), "Field validation failed")
 	})
 
 	t.Run("FailedClient", func(t *testing.T) {
@@ -228,6 +400,111 @@ func testBackendPathInstallations(t *testing.T, op logical.Operation) {
 		assert.Assert(t, len(r.Data) == 2)
 		assert.Equal(t, r.Data["octocat"], 1)
 		assert.Equal(t, r.Data["octodog"], 2)
+	})
+	t.Run("DetailedPagination", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+
+		firstPage := `[{
+		    "id": 1,
+		    "account": {
+		      "login": "octocat",
+		      "type": "Organization"
+		    },
+		    "repository_selection": "selected",
+		    "permissions": {"contents": "read"},
+		    "suspended_at": null
+		}]`
+
+		secondPage := `[{
+		    "id": 2,
+		    "account": {
+		      "login": "octodog",
+		      "type": "User"
+		    },
+		    "repository_selection": "all",
+		    "permissions": {"metadata": "read"},
+		    "suspended_at": "2024-06-01T12:00:00Z"
+		}]`
+
+		var requestCount atomic.Int32
+		var ts *httptest.Server
+		ts = httptest.NewTLSServer(http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				t.Helper()
+				requestCount.Add(1)
+
+				linkHeader := `<` + ts.URL + `?page=2>; rel="next"`
+				if r.URL.Query().Get("page") == "2" {
+					linkHeader = ``
+				}
+				w.Header().Set("Link", linkHeader)
+
+				switch r.URL.Query().Get("page") {
+				case "2":
+					w.WriteHeader(http.StatusOK)
+					_, err := w.Write([]byte(secondPage))
+					assert.Check(t, err)
+				default:
+					w.WriteHeader(http.StatusOK)
+					_, err := w.Write([]byte(firstPage))
+					assert.Check(t, err)
+				}
+			}),
+		)
+		defer ts.Close()
+
+		_, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: ts.URL,
+			},
+		})
+		assert.NilError(t, err)
+		trustBackendTestServer(t, b, storage, ts)
+
+		rDefault, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternInstallations,
+		})
+		assert.NilError(t, err)
+		assert.DeepEqual(t, rDefault.Data, map[string]any{
+			"octocat": 1,
+			"octodog": 2,
+		})
+		defaultRequests := requestCount.Swap(0)
+
+		rDetailed, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternInstallations,
+			Data:      map[string]any{keyDetailed: true},
+		})
+		assert.NilError(t, err)
+		assert.DeepEqual(t, rDetailed.Data, map[string]any{
+			"octocat": map[string]any{
+				"id":                   1,
+				"account_type":         "Organization",
+				"repository_selection": "selected",
+				"permissions":          map[string]string{"contents": "read"},
+				"suspended_at":         nil,
+			},
+			"octodog": map[string]any{
+				"id":                   2,
+				"account_type":         "User",
+				"repository_selection": "all",
+				"permissions":          map[string]string{"metadata": "read"},
+				"suspended_at":         "2024-06-01T12:00:00Z",
+			},
+		})
+		assert.Equal(t, requestCount.Load(), defaultRequests)
+		assert.Equal(t, defaultRequests, int32(2))
 	})
 }
 
