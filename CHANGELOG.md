@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.2.2](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.1...v0.2.2) (2026-12-24)
+
+
+### Features
+
+* accept PKCS[#8](https://github.com/rknightion/openbao-plugin-secrets-github/issues/8) RSA private keys in github/config ([#409](https://github.com/rknightion/openbao-plugin-secrets-github/issues/409)) ([5943337](https://github.com/rknightion/openbao-plugin-secrets-github/commit/5943337d23eb310a775ed6395d93e8d5d12240ca))
+* add detailed metadata option to installations path ([#407](https://github.com/rknightion/openbao-plugin-secrets-github/issues/407)) ([b624c0e](https://github.com/rknightion/openbao-plugin-secrets-github/commit/b624c0e2a8cd6c3c434b8fbbd1557cc4cfec2f71))
+* surface GitHub rate-limit headers and upstream error counter ([#402](https://github.com/rknightion/openbao-plugin-secrets-github/issues/402)) ([27755d3](https://github.com/rknightion/openbao-plugin-secrets-github/commit/27755d3e70e74cad93c8d05b84e9f0ab6a0fdec9))
+
+
+### Bug Fixes
+
+* decouple config reload from in-flight GitHub calls ([#401](https://github.com/rknightion/openbao-plugin-secrets-github/issues/401)) ([9b67e8c](https://github.com/rknightion/openbao-plugin-secrets-github/commit/9b67e8c49f49a15f75bedbbaf785381fa91dc472))
+* **deps:** update module github.com/prometheus/common to v0.75.0 ([#382](https://github.com/rknightion/openbao-plugin-secrets-github/issues/382)) ([f1e8a00](https://github.com/rknightion/openbao-plugin-secrets-github/commit/f1e8a00ff2d77056749e2fea2b5e4537fe63a092))
+* enable HTTP/2 and reuse revocation HTTP transport ([#398](https://github.com/rknightion/openbao-plugin-secrets-github/issues/398)) ([93fed59](https://github.com/rknightion/openbao-plugin-secrets-github/commit/93fed593dbf4aa84d334b34c2458c425f32c957d))
+* request 100 installations per page and stop org lookup on match ([#400](https://github.com/rknightion/openbao-plugin-secrets-github/issues/400)) ([7930bc7](https://github.com/rknightion/openbao-plugin-secrets-github/commit/7930bc72560bcc265f9b7bb6b75f7dabc4f20ec1))
+* validate config fields, reject negative IDs and return 400 when unconfigured ([#408](https://github.com/rknightion/openbao-plugin-secrets-github/issues/408)) ([dff2dcc](https://github.com/rknightion/openbao-plugin-secrets-github/commit/dff2dccb00e0867a559eec13b09b89935410d0aa))
+
 ## [0.2.1](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.0...v0.2.1) (2026-12-22)
 
 
