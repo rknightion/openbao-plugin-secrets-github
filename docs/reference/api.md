@@ -84,7 +84,7 @@ unauthenticated). Only `GET` (`bao read`) is supported.
 **Response:** a map of GitHub account or organization login names (`account.login`, string) to their
 numeric App installation IDs (`id`, int). The engine follows GitHub `Link` (`rel="next"`)
 pagination headers automatically and combines the pages into a single response. The lookup also
-runs when you request a token using `org_name`.
+runs when you request a token using `org_name`, stopping after the first page that holds a match.
 
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
@@ -107,7 +107,7 @@ fresh token just as a write does, regardless of HTTP verb.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `installation_id` | int | one of `installation_id`/`org_name` | The App installation ID to mint against. Takes precedence over `org_name` if both are set. |
-| `org_name` | string | one of `installation_id`/`org_name` | Organisation name the App is installed into. Resolved to an installation ID via the paginated installations lookup (case-insensitive match). |
+| `org_name` | string | one of `installation_id`/`org_name` | Organisation name the App is installed into. Resolved to an installation ID via the paginated installations lookup (case-insensitive match, stopping at the first matching page). |
 | `repositories` | comma-separated string list | no | Repository names (short names, not `owner/repo`) to scope the token to, within the resolved installation. |
 | `repository_ids` | comma-separated int list | no | Repository IDs to scope the token to, within the resolved installation. |
 | `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps). |

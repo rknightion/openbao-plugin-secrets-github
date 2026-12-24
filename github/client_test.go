@@ -1269,7 +1269,7 @@ func TestClient_FetchInstallations_PaginationDestinations(t *testing.T) {
 			})
 
 			res, err := client.ListInstallations(context.Background())
-			wantRequests := []string{baseURL + "/app/installations"}
+			wantRequests := []string{baseURL + "/app/installations?per_page=100"}
 
 			if tc.wantNextURL == "" {
 				assert.ErrorContains(t, err, errInvalidAPIURL.Error())
@@ -1367,7 +1367,7 @@ func TestClient_FetchInstallations_RedirectDestinations(t *testing.T) {
 			})
 
 			res, err := client.ListInstallations(context.Background())
-			wantRequests := []string{baseURL + "/app/installations"}
+			wantRequests := []string{baseURL + "/app/installations?per_page=100"}
 
 			if tc.wantNextURL == "" {
 				assert.ErrorContains(t, err, errInvalidAPIURL.Error())
