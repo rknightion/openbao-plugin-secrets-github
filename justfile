@@ -2,7 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Reviewed source-gate tool versions shared by every installation path.
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-golangci_lint_version := "2.15.0"
+golangci_lint_version := "2.16.0"
 
 # renovate: datasource=go depName=golang.org/x/vuln
 govulncheck_version := "1.10.0"
