@@ -580,25 +580,42 @@ func (c *Client) ListInstallations(ctx context.Context) (*logical.Response, erro
 }
 
 // installationID makes a round trip to the configured GitHub API in an attempt
-// to get the installation ID of the App.
+// to get the installation ID of the App, stopping once a page holds a match.
 func (c *Client) installationID(ctx context.Context, orgName string) (int, error) {
-	instResult, err := c.fetchInstallations(ctx)
+	var (
+		matchedID int
+		found     bool
+	)
+
+	_, err := c.fetchInstallationsWithLimitsUntil(
+		ctx,
+		defaultInstallationFetchLimits(),
+		func(page []installation) bool {
+			for _, v := range page {
+				if strings.EqualFold(v.Account.Login, orgName) {
+					matchedID = v.ID
+					found = true
+
+					return true
+				}
+			}
+
+			return false
+		},
+	)
 	if err != nil {
 		return 0, err
 	}
 
-	for _, v := range instResult {
-		if strings.EqualFold(v.Account.Login, orgName) {
-			return v.ID, nil
-		}
+	if found {
+		return matchedID, nil
 	}
 
 	return 0, errAppNotInstalled
 }
 
-// fetchInstallations makes a request to the GitHub API to fetch the installations.
-func (c *Client) fetchInstallations(ctx context.Context) ([]installation, error) {
-	return c.fetchInstallationsWithLimits(ctx, installationFetchLimits{
+func defaultInstallationFetchLimits() installationFetchLimits {
+	return installationFetchLimits{
 		maxPages:      maxInstallationPages,
 		maxEntries:    maxInstallationEntries,
 		maxLinkBytes:  maxInstallationLinkHeaderBytes,
@@ -606,7 +623,12 @@ func (c *Client) fetchInstallations(ctx context.Context) ([]installation, error)
 		maxPageURL:    maxInstallationPageURLBytes,
 		maxTotalBytes: maxInstallationResponseBytes,
 		timeout:       maxInstallationFetchDuration,
-	})
+	}
+}
+
+// fetchInstallations makes a request to the GitHub API to fetch the installations.
+func (c *Client) fetchInstallations(ctx context.Context) ([]installation, error) {
+	return c.fetchInstallationsWithLimits(ctx, defaultInstallationFetchLimits())
 }
 
 type installationFetchLimits struct {
@@ -619,9 +641,34 @@ type installationFetchLimits struct {
 	timeout       time.Duration
 }
 
+func (c *Client) firstInstallationsPageURL() (string, error) {
+	if c.installationsURL == nil {
+		return "", errInvalidAPIURL
+	}
+
+	firstPageURL, err := url.Parse(c.installationsURL.String())
+	if err != nil {
+		return "", err
+	}
+
+	query := firstPageURL.Query()
+	query.Set("per_page", "100")
+	firstPageURL.RawQuery = query.Encode()
+
+	return firstPageURL.String(), nil
+}
+
 func (c *Client) fetchInstallationsWithLimits(
 	ctx context.Context,
 	limits installationFetchLimits,
+) ([]installation, error) {
+	return c.fetchInstallationsWithLimitsUntil(ctx, limits, nil)
+}
+
+func (c *Client) fetchInstallationsWithLimitsUntil(
+	ctx context.Context,
+	limits installationFetchLimits,
+	stop func([]installation) bool,
 ) ([]installation, error) {
 	var allInstallations []installation
 
@@ -632,7 +679,11 @@ func (c *Client) fetchInstallationsWithLimits(
 	fetchCtx, cancel := installationFetchContext(ctx, limits.timeout)
 	defer cancel()
 
-	pageURL := c.installationsURL.String()
+	pageURL, err := c.firstInstallationsPageURL()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
+	}
+
 	for pageURL != "" {
 		if err := checkInstallationFetchLimits(
 			fetchCtx,
@@ -676,6 +727,10 @@ func (c *Client) fetchInstallationsWithLimits(
 		}
 
 		allInstallations = append(allInstallations, instResult...)
+		if stop != nil && stop(instResult) {
+			break
+		}
+
 		pageURL = nextPageURL
 	}
 
