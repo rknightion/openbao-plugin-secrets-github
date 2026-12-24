@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -38,7 +37,7 @@ func (b *backend) pathTokenPermissionSet() *framework.Path {
 				Description: "Required. Name of the permission set.",
 			},
 		},
-		ExistenceCheck: b.pathTokenPermissionSetExistenceCheck,
+		ExistenceCheck: b.pathTokenExistenceCheck,
 		Operations: map[logical.Operation]framework.OperationHandler{
 			// As per the issue request in https://git.io/JUhRk, allow Vault
 			// Reads (i.e. HTTP GET) to also write the GitHub tokens.
@@ -60,12 +59,13 @@ func (b *backend) pathTokenPermissionSet() *framework.Path {
 	}
 }
 
-// pathTokenWrite corresponds to READ, CREATE and UPDATE on /github/token.
+// pathTokenPermissionSetWrite corresponds to READ, CREATE and UPDATE on
+// /github/token/<permissionset>.
 func (b *backend) pathTokenPermissionSetWrite(
 	ctx context.Context,
 	req *logical.Request,
 	d *framework.FieldData,
-) (res *logical.Response, err error) {
+) (*logical.Response, error) {
 	client, done, err := b.Client(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -84,43 +84,5 @@ func (b *backend) pathTokenPermissionSetWrite(
 		return logical.ErrorResponse("permission set '%s' does not exist", psName), nil
 	}
 
-	opts := ps.TokenRequest
-	hasInstallationID := opts.InstallationID != 0
-	hasOrgName := opts.OrgName != ""
-
-	// Instrument and log the token API call, recording status, duration and
-	// whether any parameters or constraints were requested.
-	defer func(begin time.Time) {
-		duration := time.Since(begin)
-		b.Logger().Debug("attempted to create a new installation token",
-			"took", duration.String(),
-			"err", err,
-			"permissions", opts.Permissions,
-			"org_name", opts.OrgName,
-			"installation_id", fmt.Sprint(opts.InstallationID),
-			"repository_ids", fmt.Sprint(opts.RepositoryIDs),
-			"repositories", fmt.Sprint(opts.Repositories),
-		)
-		observeTokenRequest(
-			err == nil && (res == nil || !res.IsError()),
-			hasInstallationID,
-			hasOrgName,
-			opts.tokenConstraints,
-			duration,
-		)
-	}(time.Now())
-
-	// Perform the token request.
-	return client.Token(ctx, opts)
-}
-
-// pathTokenPermissionSetExistenceCheck always returns false to force the Create
-// path. This plugin predates the framework's 'ExistenceCheck' features and we
-// wish to avoid changing any contracts with the user at this stage. Tokens are
-// created regardless of whether the request is a CREATE, UPDATE or even READ
-// (per a user's request (https://git.io/JUhRk).
-func (b *backend) pathTokenPermissionSetExistenceCheck(
-	context.Context, *logical.Request, *framework.FieldData,
-) (bool, error) {
-	return false, nil
+	return b.mintToken(ctx, client, ps.TokenRequest)
 }

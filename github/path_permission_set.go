@@ -118,34 +118,15 @@ func getPermissionSet(ctx context.Context, name string, s logical.Storage) (*Per
 }
 
 func (b *backend) pathPermissionSet() *framework.Path {
+	fields := tokenRequestFields()
+	fields["name"] = &framework.FieldSchema{
+		Type:        framework.TypeString,
+		Description: "Required. Name of the permission set.",
+	}
+
 	return &framework.Path{
-		Pattern: fmt.Sprintf("permissionset/%s", framework.GenericNameRegex("name")),
-		Fields: map[string]*framework.FieldSchema{
-			"name": {
-				Type:        framework.TypeString,
-				Description: "Required. Name of the permission set.",
-			},
-			keyInstallationID: {
-				Type:        framework.TypeInt,
-				Description: descInstallationID,
-			},
-			keyOrgName: {
-				Type:        framework.TypeString,
-				Description: descOrgName,
-			},
-			keyRepos: {
-				Type:        framework.TypeCommaStringSlice,
-				Description: descRepos,
-			},
-			keyRepoIDs: {
-				Type:        framework.TypeCommaIntSlice,
-				Description: descRepoIDs,
-			},
-			keyPerms: {
-				Type:        framework.TypeKVPairs,
-				Description: descPerms,
-			},
-		},
+		Pattern:        fmt.Sprintf("%s/%s", pathPatternPermissionSet, framework.GenericNameRegex("name")),
+		Fields:         fields,
 		ExistenceCheck: b.pathPermissionSetExistenceCheck,
 		Operations: map[logical.Operation]framework.OperationHandler{
 			logical.DeleteOperation: &framework.PathOperation{
@@ -233,7 +214,7 @@ func (b *backend) pathPermissionSetDelete(
 		return nil, fmt.Errorf("%w %s: %w", errUnableToGetPermissionSet, psName, err)
 	}
 
-	if err = req.Storage.Delete(ctx, fmt.Sprintf("permissionset/%s", psName)); err != nil {
+	if err = req.Storage.Delete(ctx, fmt.Sprintf("%s/%s", pathPatternPermissionSet, psName)); err != nil {
 		return nil, err
 	}
 
@@ -243,27 +224,16 @@ func (b *backend) pathPermissionSetDelete(
 func (b *backend) pathPermissionSetCreateUpdate(
 	ctx context.Context, req *logical.Request, d *framework.FieldData,
 ) (*logical.Response, error) {
-	nameRaw := d.Get("name")
-	name := nameRaw.(string)
+	name := d.Get("name").(string)
+
+	tokReq, err := parseTokenRequest(d)
+	if err != nil {
+		return logical.ErrorResponse(err.Error()), nil
+	}
 
 	ps := &PermissionSet{
-		Name: name,
-		TokenRequest: &tokenRequest{
-			InstallationID: d.Get(keyInstallationID).(int),
-			OrgName:        d.Get(keyOrgName).(string),
-		},
-	}
-
-	if ps.TokenRequest.InstallationID == 0 && ps.TokenRequest.OrgName == "" {
-		return logical.ErrorResponse(
-			"%s or %s is a required parameter",
-			keyInstallationID,
-			keyOrgName,
-		), nil
-	}
-
-	if err := setConstraints(d, &ps.TokenRequest.tokenConstraints); err != nil {
-		return logical.ErrorResponse(err.Error()), nil
+		Name:         name,
+		TokenRequest: tokReq,
 	}
 
 	b.permissionsetLock.Lock()
@@ -287,7 +257,7 @@ func (b *backend) pathPermissionSetListRead(
 	after := d.Get(keyAfter).(string)
 	limit := d.Get(keyLimit).(int)
 
-	permissionsets, err := req.Storage.ListPage(ctx, "permissionset/", after, limit)
+	permissionsets, err := req.Storage.ListPage(ctx, pathPatternPermissionSet+"/", after, limit)
 	if err != nil {
 		return nil, err
 	}

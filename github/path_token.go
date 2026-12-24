@@ -58,29 +58,8 @@ Permission names taken from: https://developer.github.com/v3/apps/permissions
 
 func (b *backend) pathToken() *framework.Path {
 	return &framework.Path{
-		Pattern: pathPatternToken,
-		Fields: map[string]*framework.FieldSchema{
-			keyInstallationID: {
-				Type:        framework.TypeInt,
-				Description: descInstallationID,
-			},
-			keyOrgName: {
-				Type:        framework.TypeString,
-				Description: descOrgName,
-			},
-			keyRepos: {
-				Type:        framework.TypeCommaStringSlice,
-				Description: descRepos,
-			},
-			keyRepoIDs: {
-				Type:        framework.TypeCommaIntSlice,
-				Description: descRepoIDs,
-			},
-			keyPerms: {
-				Type:        framework.TypeKVPairs,
-				Description: descPerms,
-			},
-		},
+		Pattern:        pathPatternToken,
+		Fields:         tokenRequestFields(),
 		ExistenceCheck: b.pathTokenExistenceCheck,
 		Operations: map[logical.Operation]framework.OperationHandler{
 			// As per the issue request in https://git.io/JUhRk, allow Vault
@@ -108,7 +87,7 @@ func (b *backend) pathTokenWrite(
 	ctx context.Context,
 	req *logical.Request,
 	d *framework.FieldData,
-) (res *logical.Response, err error) {
+) (*logical.Response, error) {
 	client, done, err := b.Client(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -116,24 +95,19 @@ func (b *backend) pathTokenWrite(
 
 	defer done()
 
-	// Safely parse the request and any options from interface types.
-	tokReq := &tokenRequest{
-		InstallationID: d.Get(keyInstallationID).(int),
-		OrgName:        d.Get(keyOrgName).(string),
-	}
-
-	if tokReq.InstallationID == 0 && tokReq.OrgName == "" {
-		return logical.ErrorResponse(
-			"%s or %s is a required parameter",
-			keyInstallationID,
-			keyOrgName,
-		), nil
-	}
-
-	if err = setConstraints(d, &tokReq.tokenConstraints); err != nil {
+	tokReq, err := parseTokenRequest(d)
+	if err != nil {
 		return logical.ErrorResponse(err.Error()), nil
 	}
 
+	return b.mintToken(ctx, client, tokReq)
+}
+
+func (b *backend) mintToken(
+	ctx context.Context,
+	client *Client,
+	tokReq *tokenRequest,
+) (res *logical.Response, err error) {
 	hasInstallationID := tokReq.InstallationID != 0
 	hasOrgName := tokReq.OrgName != ""
 
