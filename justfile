@@ -5,7 +5,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 golangci_lint_version := "2.16.0"
 
 # renovate: datasource=go depName=golang.org/x/vuln
-govulncheck_version := "1.10.0"
+govulncheck_version := "1.11.0"
 
 # renovate: datasource=go depName=golang.org/x/tools
 goimports_version := "0.54.0"
