@@ -106,8 +106,8 @@ configuration, standalone image extraction, and manual catalog registration.
 
 ### 2. Enable, configure, and mint a scoped token
 
-Enable the secrets engine and store the GitHub App credentials (PEM PKCS#1
-`RSA PRIVATE KEY` format):
+Enable the secrets engine and store the GitHub App credentials (a PEM-encoded
+RSA private key in PKCS#1 `RSA PRIVATE KEY` or PKCS#8 `PRIVATE KEY` format):
 
 ```sh
 bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugin

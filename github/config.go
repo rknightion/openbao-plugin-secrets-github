@@ -1,6 +1,8 @@
 package github
 
 import (
+	"bytes"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -34,8 +36,9 @@ const (
 
 // Config holds all configuration for the backend.
 type Config struct {
-	// PrvKey is the private for signing GitHub access token requests (JWTs).
-	// NOTE: Should be in a PEM PKCS#1 RSAPrivateKey format.
+	// PrvKey is the private key for signing GitHub access token requests (JWTs).
+	// NOTE: Must be a PEM-encoded RSA private key in PKCS#1 (RSA PRIVATE KEY)
+	// or PKCS#8 (PRIVATE KEY) format.
 	PrvKey string `json:"prv_key"`
 
 	// BaseURL is the base URL for API requests.
@@ -207,14 +210,34 @@ func insecureHTTPAllowed() bool {
 }
 
 func validatePrvKeyStr(k string) error {
-	pemKey, _ := pem.Decode([]byte(k))
-	if pemKey == nil || pemKey.Type != "RSA PRIVATE KEY" {
+	pemKey, rest := pem.Decode([]byte(k))
+	if pemKey == nil || len(bytes.TrimSpace(rest)) != 0 {
 		return errKeyNotPEMFormat
 	}
 
-	if _, err := x509.ParsePKCS1PrivateKey(pemKey.Bytes); err != nil {
-		return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+	if _, encrypted := pemKey.Headers["Proc-Type"]; encrypted {
+		return errKeyNotPEMFormat
 	}
 
-	return nil
+	switch pemKey.Type {
+	case "RSA PRIVATE KEY":
+		if _, err := x509.ParsePKCS1PrivateKey(pemKey.Bytes); err != nil {
+			return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+		}
+
+		return nil
+	case "PRIVATE KEY":
+		parsedKey, err := x509.ParsePKCS8PrivateKey(pemKey.Bytes)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+		}
+
+		if _, ok := parsedKey.(*rsa.PrivateKey); !ok {
+			return errKeyNotPEMFormat
+		}
+
+		return nil
+	default:
+		return errKeyNotPEMFormat
+	}
 }
