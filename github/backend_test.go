@@ -579,9 +579,8 @@ func TestBackend_Client(t *testing.T) {
 			assert.NilError(t, err)
 
 			var (
-				triggered   atomic.Bool
-				invalidated atomic.Bool
-				invDone     = make(chan struct{})
+				triggered atomic.Bool
+				invDone   = make(chan struct{})
 			)
 
 			wrapped := &hookStorage{
@@ -604,28 +603,59 @@ func TestBackend_Client(t *testing.T) {
 						defer close(invDone)
 
 						b.Invalidate(ctx, pathPatternConfig)
-						invalidated.Store(true)
 					}()
 				},
 			}
 
-			client, closer, err := b.Client(ctx, wrapped)
+			client1, closer1, err := b.Client(ctx, wrapped)
 			assert.NilError(t, err)
-			assert.Assert(t, client != nil)
-			assert.Assert(t, closer != nil)
+			assert.Assert(t, client1 != nil)
+			assert.Assert(t, closer1 != nil)
 
-			inv := invalidated.Load()
-			appID := client.AppID
-
-			closer()
-			<-invDone
-
-			// While the caller held the read lock, if Invalidate had already
-			// completed, Client must not have returned the invalidated client.
-			if inv {
-				assert.Equal(t, appID, testAppID2)
+			// Invalidate must complete without waiting for the in-flight caller
+			// holding closer1, and any client requested after Invalidate returns
+			// must use the updated configuration.
+			select {
+			case <-invDone:
+			case <-time.After(2 * time.Second):
+				closer1()
+				t.Fatal("timed out waiting for Invalidate while a client was in flight")
 			}
+
+			client2, closer2, err := b.Client(ctx, storage)
+			assert.NilError(t, err)
+			assert.Assert(t, client2 != nil)
+			assert.Assert(t, closer2 != nil)
+			assert.Equal(t, client2.AppID, testAppID2)
+
+			closer2()
+			closer1()
 		}
+	})
+
+	t.Run("CloserIdempotent", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		b, storage := testBackend(t)
+
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID:   testAppID1,
+			PrvKey:  testPrvKeyValid,
+			BaseURL: testBaseURLValid,
+		})
+		assert.NilError(t, err)
+		assert.NilError(t, storage.Put(ctx, entry))
+
+		client, closer, err := b.Client(ctx, storage)
+		assert.NilError(t, err)
+		assert.Assert(t, client != nil)
+		assert.Assert(t, closer != nil)
+
+		closer()
+		closer()
+
+		assertCleanupReturns(t, b)
 	})
 
 	t.Run("CancelledContext", func(t *testing.T) {
@@ -648,6 +678,8 @@ func TestBackend_Client(t *testing.T) {
 		assert.Equal(t, err, context.Canceled)
 		assert.Assert(t, is.Nil(client))
 		assert.Assert(t, closer == nil)
+
+		assertCleanupReturns(t, b)
 	})
 
 	t.Run("FailedStorage", func(t *testing.T) {
@@ -660,6 +692,8 @@ func TestBackend_Client(t *testing.T) {
 		client, _, err := b.Client(ctx, storage)
 		assert.ErrorContains(t, err, errConfRetrieval.Error())
 		assert.Assert(t, is.Nil(client))
+
+		assertCleanupReturns(t, b)
 	})
 
 	t.Run("BadConfig", func(t *testing.T) {
@@ -678,7 +712,25 @@ func TestBackend_Client(t *testing.T) {
 		client, _, err := b.Client(ctx, storage)
 		assert.ErrorContains(t, err, errClientCreate.Error())
 		assert.Assert(t, is.Nil(client))
+
+		assertCleanupReturns(t, b)
 	})
+}
+
+func assertCleanupReturns(t *testing.T, b *backend) {
+	t.Helper()
+
+	done := make(chan struct{})
+	go func() {
+		b.Cleanup(context.Background())
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Cleanup; callLock may have leaked")
+	}
 }
 
 type hookStorage struct {

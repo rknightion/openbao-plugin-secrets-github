@@ -38,10 +38,17 @@ type backend struct {
 	// the backend starts; it cannot be changed through an OpenBao request.
 	allowInsecureHTTP bool
 
-	// The actual GitHub client and a lock used for controlling access allowing
-	// for safe rotation if the mounted configuration changes.
+	// The cached GitHub client and the lock protecting pointer reads,
+	// creation and invalidation when configuration changes.
 	client     *Client
 	clientLock sync.RWMutex
+
+	// callLock tracks GitHub API calls in flight. Client acquires a read lock
+	// and hands its release to the caller; clean acquires the write lock so
+	// plugin unload waits for active calls to finish.
+	//
+	// Lock order: callLock before clientLock.
+	callLock sync.RWMutex
 
 	// Shared transport for lease revocation so connections are reused across
 	// revocations while keeping URLs and redirect checks lease-bound.
@@ -112,6 +119,9 @@ func Factory(ctx context.Context, conf *logical.BackendConfig) (logical.Backend,
 
 // clean releases backend resources when the plugin is unloaded.
 func (b *backend) clean(_ context.Context) {
+	b.callLock.Lock()
+	defer b.callLock.Unlock()
+
 	b.resetClient()
 
 	if b.revocationTransport != nil {
@@ -163,48 +173,57 @@ func (b *backend) Config(ctx context.Context, s logical.Storage) (*Config, error
 // to configuration updates are safely handled. Users are expected to use the
 // returned closer when finished.
 func (b *backend) Client(ctx context.Context, s logical.Storage) (*Client, func(), error) {
-	for {
-		b.clientLock.RLock()
+	b.callLock.RLock()
 
-		if b.client != nil {
-			return b.client, func() { b.clientLock.RUnlock() }, nil
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			b.callLock.RUnlock()
 		}
+	}()
 
-		b.clientLock.RUnlock()
+	b.clientLock.RLock()
+	client := b.client
+	b.clientLock.RUnlock()
 
+	if client == nil {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 
-		if err := b.createClient(ctx, s); err != nil {
+		var err error
+		if client, err = b.createClient(ctx, s); err != nil {
 			return nil, nil, err
 		}
 	}
+
+	handedOff = true
+
+	var once sync.Once
+
+	return client, func() { once.Do(b.callLock.RUnlock) }, nil
 }
 
 // createClient creates and caches a client from the stored configuration if
 // there is none.
-func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
-	// Acquire a globally exclusive lock to close any connections and create a
-	// new client.
-	//
-	// NOTE: Since all invocations of Client acquire a read lock and defer
-	// release, this will block until all clients are no longer in use.
+func (b *backend) createClient(ctx context.Context, s logical.Storage) (*Client, error) {
+	// Hold the write lock across the config read and client publish so a
+	// concurrent resetClient cannot be lost behind a stale creation.
 	b.clientLock.Lock()
 	defer b.clientLock.Unlock()
 
 	if b.client != nil {
-		return nil
+		return b.client, nil
 	}
 
 	config, err := b.Config(ctx, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	client, err := newClient(config, b.allowInsecureHTTP)
 	if err != nil {
-		return fmt.Errorf("%w: %w", errClientCreate, err)
+		return nil, fmt.Errorf("%w: %w", errClientCreate, err)
 	}
 
 	b.client = client
@@ -214,5 +233,5 @@ func (b *backend) createClient(ctx context.Context, s logical.Storage) error {
 		"app_id", strconv.Itoa(config.AppID),
 	)
 
-	return nil
+	return client, nil
 }
