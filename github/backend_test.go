@@ -1050,3 +1050,348 @@ func TestBackend_CleanAndInvalidate_CloseIdleConnections(t *testing.T) {
 		assert.Equal(t, retained, client)
 	})
 }
+
+func TestBackend_ConfigWriteDoesNotStallOnInFlightRequest(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+
+	var (
+		installationsStarted = make(chan struct{})
+		releaseInstallations = make(chan struct{})
+		startedOnce          sync.Once
+		releaseOnce          sync.Once
+		oldServerMintHits    atomic.Int64
+		newServerMintHits    atomic.Int64
+	)
+
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseInstallations)
+		})
+	}
+
+	oldServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+			startedOnce.Do(func() {
+				close(installationsStarted)
+			})
+
+			select {
+			case <-releaseInstallations:
+			case <-r.Context().Done():
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(installationsJSON))
+		case r.Method == http.MethodPost && r.URL.Path == "/"+testPath:
+			oldServerMintHits.Add(1)
+			http.Error(w, "token mint used stale config", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer oldServer.Close()
+
+	newServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/"+testPath {
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		newServerMintHits.Add(1)
+
+		body, err := json.Marshal(map[string]any{
+			"token":      testToken,
+			"expires_at": testTokenExp,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(body)
+	}))
+	defer newServer.Close()
+
+	_, err := b.HandleRequest(ctx, &logical.Request{
+		Storage:   storage,
+		Operation: logical.CreateOperation,
+		Path:      pathPatternConfig,
+		Data: map[string]any{
+			keyAppID:   testAppID1,
+			keyPrvKey:  testPrvKeyValid,
+			keyBaseURL: oldServer.URL,
+		},
+	})
+	assert.NilError(t, err)
+
+	type requestResult struct {
+		resp *logical.Response
+		err  error
+	}
+
+	var (
+		instRes           requestResult
+		installationsDone = make(chan struct{})
+	)
+
+	go func() {
+		defer close(installationsDone)
+
+		resp, reqErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.ReadOperation,
+			Path:      pathPatternInstallations,
+		})
+		instRes = requestResult{resp: resp, err: reqErr}
+	}()
+
+	defer func() {
+		release()
+		<-installationsDone
+	}()
+
+	select {
+	case <-installationsStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for installations request to reach upstream server")
+	}
+
+	var (
+		cfgRes          requestResult
+		configWriteDone = make(chan struct{})
+	)
+
+	go func() {
+		defer close(configWriteDone)
+
+		resp, reqErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID2,
+				keyPrvKey:  testPrvKeyValid,
+				keyBaseURL: newServer.URL,
+			},
+		})
+		cfgRes = requestResult{resp: resp, err: reqErr}
+	}()
+
+	defer func() {
+		release()
+		<-configWriteDone
+	}()
+
+	select {
+	case <-configWriteDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for config write while installations request is in flight")
+	}
+
+	assert.NilError(t, cfgRes.err)
+	assert.Assert(t, cfgRes.resp == nil || !cfgRes.resp.IsError())
+
+	var (
+		mintRes  requestResult
+		mintDone = make(chan struct{})
+	)
+
+	go func() {
+		defer close(mintDone)
+
+		resp, reqErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternToken,
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
+		})
+		mintRes = requestResult{resp: resp, err: reqErr}
+	}()
+
+	defer func() {
+		release()
+		<-mintDone
+	}()
+
+	select {
+	case <-mintDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for token mint after config write while installations request is in flight")
+	}
+
+	assert.NilError(t, mintRes.err)
+	assert.Assert(t, mintRes.resp != nil)
+	assert.Assert(t, !mintRes.resp.IsError())
+	assert.Equal(t, mintRes.resp.Data["token"], testToken)
+	assert.Equal(t, newServerMintHits.Load(), int64(1))
+	assert.Equal(t, oldServerMintHits.Load(), int64(0))
+
+	release()
+
+	select {
+	case <-installationsDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for released installations request to complete")
+	}
+
+	assert.NilError(t, instRes.err)
+	assert.Assert(t, instRes.resp != nil)
+	assert.Assert(t, !instRes.resp.IsError())
+	assert.Equal(t, instRes.resp.Data["octocat"], 1)
+}
+
+func TestBackend_CleanupWaitsForInFlightMint(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	b, storage := testBackend(t)
+	b.allowInsecureHTTP = true
+
+	var (
+		mintStarted = make(chan struct{})
+		releaseMint = make(chan struct{})
+		startedOnce sync.Once
+		releaseOnce sync.Once
+	)
+
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseMint)
+		})
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/"+testPath {
+			w.WriteHeader(http.StatusNotFound)
+
+			return
+		}
+
+		startedOnce.Do(func() {
+			close(mintStarted)
+		})
+
+		select {
+		case <-releaseMint:
+		case <-r.Context().Done():
+			return
+		}
+
+		body, err := json.Marshal(map[string]any{
+			"token":      testToken,
+			"expires_at": testTokenExp,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write(body)
+	}))
+	defer ts.Close()
+
+	_, err := b.HandleRequest(ctx, &logical.Request{
+		Storage:   storage,
+		Operation: logical.CreateOperation,
+		Path:      pathPatternConfig,
+		Data: map[string]any{
+			keyAppID:   testAppID1,
+			keyPrvKey:  testPrvKeyValid,
+			keyBaseURL: ts.URL,
+		},
+	})
+	assert.NilError(t, err)
+
+	type requestResult struct {
+		resp *logical.Response
+		err  error
+	}
+
+	var (
+		mintRes  requestResult
+		mintDone = make(chan struct{})
+	)
+
+	go func() {
+		defer close(mintDone)
+
+		resp, reqErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternToken,
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
+		})
+		mintRes = requestResult{resp: resp, err: reqErr}
+	}()
+
+	defer func() {
+		release()
+		<-mintDone
+	}()
+
+	select {
+	case <-mintStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for token mint to reach upstream server")
+	}
+
+	cleanupDone := make(chan struct{})
+
+	go func() {
+		b.Cleanup(ctx)
+		close(cleanupDone)
+	}()
+
+	defer func() {
+		release()
+		<-cleanupDone
+	}()
+
+	select {
+	case <-cleanupDone:
+		t.Fatal("Cleanup returned while token mint was still in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case <-mintDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for released token mint to complete")
+	}
+
+	assert.NilError(t, mintRes.err)
+	assert.Assert(t, mintRes.resp != nil)
+	assert.Assert(t, !mintRes.resp.IsError())
+	assert.Equal(t, mintRes.resp.Data["token"], testToken)
+
+	select {
+	case <-cleanupDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Cleanup after token mint completed")
+	}
+
+	b.clientLock.RLock()
+	client := b.client
+	b.clientLock.RUnlock()
+	assert.Assert(t, is.Nil(client))
+}
