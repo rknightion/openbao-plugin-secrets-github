@@ -168,11 +168,12 @@ jobs:
         env:
           TEST: ${{ needs.test.result }}
           INTEGRATION: ${{ needs.integration.result }}
+          IMAGE: ${{ needs.image.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           BACKLOG_FREEZE: ${{ steps.backlog-freeze.outcome }}
           ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" || "$ZIZMOR" != "success" ]]; then
-            echo "test: ${TEST}, integration: ${INTEGRATION}, privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
+          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$IMAGE" != "success" || "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" || "$ZIZMOR" != "success" ]]; then
+            echo "test: ${TEST}, integration: ${INTEGRATION}, image: ${IMAGE}, privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
             exit 1
           fi
