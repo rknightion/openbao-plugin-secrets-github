@@ -3,7 +3,10 @@ package github
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -600,5 +603,631 @@ func TestBackend_PathConfigDelete(t *testing.T) {
 		})
 		assert.ErrorContains(t, err, errConfDelete.Error())
 		assert.Assert(t, is.Nil(resp))
+	})
+}
+
+func TestBackend_ConfigAndInputValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("AppIDValidation", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name       string
+			initial    *Config
+			op         logical.Operation
+			data       map[string]any
+			wantErr    bool
+			wantStored *Config
+		}{
+			{
+				name:    "ZeroOnCreate",
+				initial: nil,
+				op:      logical.CreateOperation,
+				data: map[string]any{
+					keyAppID:  0,
+					keyPrvKey: testPrvKeyValid,
+				},
+				wantErr:    true,
+				wantStored: NewConfig(),
+			},
+			{
+				name:    "NegativeOnCreate",
+				initial: nil,
+				op:      logical.CreateOperation,
+				data: map[string]any{
+					keyAppID:  -5,
+					keyPrvKey: testPrvKeyValid,
+				},
+				wantErr:    true,
+				wantStored: NewConfig(),
+			},
+			{
+				name: "ZeroOnUpdatePreservesStored",
+				initial: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+				op: logical.UpdateOperation,
+				data: map[string]any{
+					keyAppID: 0,
+				},
+				wantErr: true,
+				wantStored: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+			},
+			{
+				name: "NegativeOnUpdatePreservesStored",
+				initial: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+				op: logical.UpdateOperation,
+				data: map[string]any{
+					keyAppID: -5,
+				},
+				wantErr: true,
+				wantStored: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+			},
+			{
+				name: "PartialUpdateOmittingAppIDStillWorks",
+				initial: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+				op: logical.UpdateOperation,
+				data: map[string]any{
+					keyExcludeRepositoryMetadata: true,
+				},
+				wantErr: false,
+				wantStored: &Config{
+					AppID:                     testAppID1,
+					PrvKey:                    testPrvKeyValid,
+					BaseURL:                   testBaseURLValid,
+					ExcludeRepositoryMetadata: true,
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := context.Background()
+				b, storage := testBackend(t)
+
+				if tc.initial != nil {
+					entry, err := logical.StorageEntryJSON(pathPatternConfig, tc.initial)
+					assert.NilError(t, err)
+					assert.NilError(t, storage.Put(ctx, entry))
+				}
+
+				resp, err := b.HandleRequest(ctx, &logical.Request{
+					Storage:   storage,
+					Operation: tc.op,
+					Path:      pathPatternConfig,
+					Data:      tc.data,
+				})
+				assert.Assert(t, is.Nil(resp))
+
+				if tc.wantErr {
+					assert.Assert(t, err != nil)
+					assert.ErrorContains(t, err, keyAppID)
+
+					codedErr, ok := err.(logical.HTTPCodedError)
+					assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
+					assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+				} else {
+					assert.NilError(t, err)
+				}
+
+				stored, err := b.Config(ctx, storage)
+				assert.NilError(t, err)
+				assert.DeepEqual(t, stored, tc.wantStored)
+			})
+		}
+	})
+
+	t.Run("BaseURLUserInfo", func(t *testing.T) {
+		t.Parallel()
+
+		const (
+			testURLUser = "example-user"
+			testURLPass = "example-pass"
+		)
+
+		urlWithUserPass := fmt.Sprintf("https://%s:%s@github.example.com/api/v3", testURLUser, testURLPass)
+		malformedWithUserPass := fmt.Sprintf("https://%s:%s@github.example.com:badport/api/v3", testURLUser, testURLPass)
+
+		cases := []struct {
+			name       string
+			initial    *Config
+			op         logical.Operation
+			rawURL     string
+			secrets    []string
+			wantStored *Config
+		}{
+			{
+				name:       "UserAndPasswordOnCreate",
+				initial:    nil,
+				op:         logical.CreateOperation,
+				rawURL:     urlWithUserPass,
+				secrets:    []string{testURLUser, testURLPass},
+				wantStored: NewConfig(),
+			},
+			{
+				name: "UserAndPasswordOnUpdatePreservesStored",
+				initial: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+				op:      logical.UpdateOperation,
+				rawURL:  urlWithUserPass,
+				secrets: []string{testURLUser, testURLPass},
+				wantStored: &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				},
+			},
+			{
+				name:       "UserOnlyOnCreate",
+				initial:    nil,
+				op:         logical.CreateOperation,
+				rawURL:     "https://example-user@github.example.com/api/v3",
+				secrets:    []string{testURLUser},
+				wantStored: NewConfig(),
+			},
+			{
+				name:       "MalformedURLWithUserInfoDoesNotLeakCredentials",
+				initial:    nil,
+				op:         logical.CreateOperation,
+				rawURL:     malformedWithUserPass,
+				secrets:    []string{testURLUser, testURLPass},
+				wantStored: NewConfig(),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := context.Background()
+				b, storage := testBackend(t)
+
+				if tc.initial != nil {
+					entry, err := logical.StorageEntryJSON(pathPatternConfig, tc.initial)
+					assert.NilError(t, err)
+					assert.NilError(t, storage.Put(ctx, entry))
+				}
+
+				data := map[string]any{
+					keyBaseURL: tc.rawURL,
+				}
+				if tc.initial != nil {
+					data[keyPrvKey] = testPrvKeyValid
+				}
+
+				resp, err := b.HandleRequest(ctx, &logical.Request{
+					Storage:   storage,
+					Operation: tc.op,
+					Path:      pathPatternConfig,
+					Data:      data,
+				})
+				assert.Assert(t, is.Nil(resp))
+				assert.Assert(t, err != nil)
+
+				codedErr, ok := err.(logical.HTTPCodedError)
+				assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
+				assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+
+				for _, secret := range tc.secrets {
+					assert.Assert(t, !strings.Contains(err.Error(), secret), "error leaked credential %q: %v", secret, err)
+				}
+
+				stored, err := b.Config(ctx, storage)
+				assert.NilError(t, err)
+				assert.DeepEqual(t, stored, tc.wantStored)
+			})
+		}
+	})
+
+	t.Run("UnconfiguredMountReturns400", func(t *testing.T) {
+		t.Parallel()
+
+		configStates := []struct {
+			name        string
+			stored      *Config
+			wantMissing []string
+			wantPresent []string
+		}{
+			{
+				name:        "NothingConfigured",
+				stored:      nil,
+				wantMissing: []string{keyAppID, keyPrvKey},
+			},
+			{
+				name: "OnlyBaseURLConfigured",
+				stored: &Config{
+					BaseURL: testBaseURLOther,
+				},
+				wantMissing: []string{keyAppID, keyPrvKey},
+			},
+			{
+				name: "OnlyAppIDConfigured",
+				stored: &Config{
+					AppID: testAppID1,
+				},
+				wantMissing: []string{keyPrvKey},
+				wantPresent: []string{keyAppID},
+			},
+			{
+				name: "OnlyPrvKeyConfigured",
+				stored: &Config{
+					PrvKey: testPrvKeyValid,
+				},
+				wantMissing: []string{keyAppID},
+				wantPresent: []string{keyPrvKey},
+			},
+		}
+
+		endpoints := []struct {
+			name string
+			op   logical.Operation
+			path string
+			data map[string]any
+		}{
+			{
+				name: "Token",
+				op:   logical.CreateOperation,
+				path: pathPatternToken,
+				data: map[string]any{keyInstallationID: testInsID1},
+			},
+			{
+				name: "TokenPermissionSet",
+				op:   logical.ReadOperation,
+				path: fmt.Sprintf("%s/existing", pathPatternToken),
+			},
+			{
+				name: "Installations",
+				op:   logical.ReadOperation,
+				path: pathPatternInstallations,
+			},
+		}
+
+		for _, cfgState := range configStates {
+			for _, ep := range endpoints {
+				t.Run(cfgState.name+"/"+ep.name, func(t *testing.T) {
+					t.Parallel()
+
+					ctx := context.Background()
+					b, storage := testBackend(t)
+
+					ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						t.Error("unconfigured mount must not contact GitHub")
+						w.WriteHeader(http.StatusInternalServerError)
+					}))
+					defer ts.Close()
+
+					if cfgState.stored != nil {
+						cfg := *cfgState.stored
+						if cfg.BaseURL == "" {
+							cfg.BaseURL = ts.URL
+						}
+
+						entry, err := logical.StorageEntryJSON(pathPatternConfig, &cfg)
+						assert.NilError(t, err)
+						assert.NilError(t, storage.Put(ctx, entry))
+					}
+
+					_, err := b.HandleRequest(ctx, &logical.Request{
+						Storage:   storage,
+						Operation: logical.CreateOperation,
+						Path:      "permissionset/existing",
+						Data:      map[string]any{keyInstallationID: testInsID1},
+					})
+					assert.NilError(t, err)
+
+					resp, err := b.HandleRequest(ctx, &logical.Request{
+						Storage:   storage,
+						Operation: ep.op,
+						Path:      ep.path,
+						Data:      ep.data,
+					})
+					assert.Assert(t, is.Nil(resp))
+					assert.Assert(t, err != nil)
+
+					// Must be an unwrapped logical.HTTPCodedError so the SDK's
+					// plugin RPC type switch preserves HTTP 400 in OpenBao.
+					codedErr, ok := err.(logical.HTTPCodedError)
+					assert.Assert(t, ok, "expected unwrapped logical.HTTPCodedError, got %T: %v", err, err)
+					assert.Equal(t, codedErr.Code(), http.StatusBadRequest)
+
+					msg := err.Error()
+					assert.Assert(t, strings.HasPrefix(msg, errClientCreate.Error()), "got: %s", msg)
+					assert.Assert(t, strings.Contains(msg, "github/config"), "got: %s", msg)
+					assert.Assert(t, strings.Contains(msg, "not configured"), "got: %s", msg)
+
+					for _, field := range cfgState.wantMissing {
+						assert.Assert(t, strings.Contains(msg, field), "expected missing field %q in %q", field, msg)
+					}
+
+					for _, field := range cfgState.wantPresent {
+						assert.Assert(t, !strings.Contains(msg, field), "unexpected configured field %q in %q", field, msg)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("InputValidationBeforeClientOnUnconfiguredMount", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name   string
+			op     logical.Operation
+			path   string
+			data   map[string]any
+			expErr string
+		}{
+			{
+				name:   "TokenMissingTarget",
+				op:     logical.CreateOperation,
+				path:   pathPatternToken,
+				data:   map[string]any{},
+				expErr: "installation_id or org_name is a required parameter",
+			},
+			{
+				name: "TokenEmptyRepositories",
+				op:   logical.CreateOperation,
+				path: pathPatternToken,
+				data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepos:          []any{},
+				},
+				expErr: keyRepos + " cannot be empty",
+			},
+			{
+				name: "TokenEmptyRepositoryIDs",
+				op:   logical.CreateOperation,
+				path: pathPatternToken,
+				data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyRepoIDs:        []any{},
+				},
+				expErr: keyRepoIDs + " cannot be empty",
+			},
+			{
+				name: "TokenEmptyPermissions",
+				op:   logical.CreateOperation,
+				path: pathPatternToken,
+				data: map[string]any{
+					keyInstallationID: testInsID1,
+					keyPerms:          map[string]any{},
+				},
+				expErr: keyPerms + " cannot be empty",
+			},
+			{
+				name:   "UnknownPermissionSet",
+				op:     logical.ReadOperation,
+				path:   fmt.Sprintf("%s/nonexistent", pathPatternToken),
+				expErr: "permission set 'nonexistent' does not exist",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := context.Background()
+
+				unconfiguredBackend, unconfiguredStorage := testBackend(t)
+				unconfResp, unconfErr := unconfiguredBackend.HandleRequest(ctx, &logical.Request{
+					Storage:   unconfiguredStorage,
+					Operation: tc.op,
+					Path:      tc.path,
+					Data:      tc.data,
+				})
+
+				configuredBackend, configuredStorage := testBackend(t)
+				_, err := configuredBackend.HandleRequest(ctx, &logical.Request{
+					Storage:   configuredStorage,
+					Operation: logical.CreateOperation,
+					Path:      pathPatternConfig,
+					Data: map[string]any{
+						keyAppID:   testAppID1,
+						keyPrvKey:  testPrvKeyValid,
+						keyBaseURL: testBaseURLValid,
+					},
+				})
+				assert.NilError(t, err)
+
+				confResp, confErr := configuredBackend.HandleRequest(ctx, &logical.Request{
+					Storage:   configuredStorage,
+					Operation: tc.op,
+					Path:      tc.path,
+					Data:      tc.data,
+				})
+
+				assert.NilError(t, confErr)
+				assert.Assert(t, confResp != nil && confResp.IsError())
+
+				assert.NilError(t, unconfErr)
+				assert.Assert(t, unconfResp != nil && unconfResp.IsError())
+				assert.Equal(t, unconfResp.Error().Error(), confResp.Error().Error())
+				assert.ErrorContains(t, unconfResp.Error(), tc.expErr)
+			})
+		}
+	})
+
+	t.Run("NegativeInstallationIDRejected", func(t *testing.T) {
+		t.Parallel()
+
+		t.Run("TokenPath", func(t *testing.T) {
+			t.Parallel()
+
+			cases := []struct {
+				name       string
+				configured bool
+				data       map[string]any
+			}{
+				{
+					name:       "NegativeOnlyConfigured",
+					configured: true,
+					data: map[string]any{
+						keyInstallationID: -7,
+					},
+				},
+				{
+					name:       "NegativeWithOrgNameConfigured",
+					configured: true,
+					data: map[string]any{
+						keyInstallationID: -7,
+						keyOrgName:        testOrgName1,
+					},
+				},
+				{
+					name:       "NegativeOnlyUnconfigured",
+					configured: false,
+					data: map[string]any{
+						keyInstallationID: -7,
+					},
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+
+					ctx := context.Background()
+					b, storage := testBackend(t)
+
+					if tc.configured {
+						ts := httptest.NewTLSServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+							t.Error("negative installation_id must not reach GitHub")
+						}))
+						defer ts.Close()
+
+						_, err := b.HandleRequest(ctx, &logical.Request{
+							Storage:   storage,
+							Operation: logical.CreateOperation,
+							Path:      pathPatternConfig,
+							Data: map[string]any{
+								keyAppID:   testAppID1,
+								keyPrvKey:  testPrvKeyValid,
+								keyBaseURL: ts.URL,
+							},
+						})
+						assert.NilError(t, err)
+						trustBackendTestServer(t, b, storage, ts)
+					}
+
+					resp, err := b.HandleRequest(ctx, &logical.Request{
+						Storage:   storage,
+						Operation: logical.CreateOperation,
+						Path:      pathPatternToken,
+						Data:      tc.data,
+					})
+					assert.NilError(t, err)
+					assert.Assert(t, resp != nil && resp.IsError())
+					assert.ErrorContains(t, resp.Error(), keyInstallationID)
+				})
+			}
+		})
+
+		t.Run("PermissionSetPath", func(t *testing.T) {
+			t.Parallel()
+
+			cases := []struct {
+				name       string
+				initial    map[string]any
+				data       map[string]any
+				wantExists bool
+			}{
+				{
+					name: "NegativeOnly",
+					data: map[string]any{
+						keyInstallationID: -7,
+					},
+					wantExists: false,
+				},
+				{
+					name: "NegativeWithOrgName",
+					data: map[string]any{
+						keyInstallationID: -7,
+						keyOrgName:        testOrgName1,
+					},
+					wantExists: false,
+				},
+				{
+					name: "NegativeUpdatePreservesExisting",
+					initial: map[string]any{
+						keyInstallationID: testInsID1,
+						keyOrgName:        testOrgName1,
+					},
+					data: map[string]any{
+						keyInstallationID: -7,
+						keyOrgName:        testOrgName2,
+					},
+					wantExists: true,
+				},
+			}
+
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+
+					ctx := context.Background()
+					b, storage := testBackend(t)
+
+					if tc.initial != nil {
+						_, err := b.HandleRequest(ctx, &logical.Request{
+							Storage:   storage,
+							Operation: logical.CreateOperation,
+							Path:      "permissionset/neg",
+							Data:      tc.initial,
+						})
+						assert.NilError(t, err)
+					}
+
+					op := logical.CreateOperation
+					if tc.initial != nil {
+						op = logical.UpdateOperation
+					}
+
+					resp, err := b.HandleRequest(ctx, &logical.Request{
+						Storage:   storage,
+						Operation: op,
+						Path:      "permissionset/neg",
+						Data:      tc.data,
+					})
+					assert.NilError(t, err)
+					assert.Assert(t, resp != nil && resp.IsError())
+					assert.ErrorContains(t, resp.Error(), keyInstallationID)
+
+					ps, err := getPermissionSet(ctx, "neg", storage)
+					assert.NilError(t, err)
+
+					if tc.wantExists {
+						assert.Assert(t, ps != nil)
+						assert.Equal(t, ps.TokenRequest.InstallationID, testInsID1)
+						assert.Equal(t, ps.TokenRequest.OrgName, testOrgName1)
+					} else {
+						assert.Assert(t, is.Nil(ps))
+					}
+				})
+			}
+		})
 	})
 }
