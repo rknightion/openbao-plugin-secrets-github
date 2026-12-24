@@ -14,11 +14,14 @@ facts is edited here; changes to the rest go to that repository.
 This is a Go OpenBao secrets engine plugin. `just setup` installs the pinned tools; the Go version
 comes from `go.mod`.
 
-- `just check` runs the formatter check, lint, the check that the `hashicorp/vault` SDK is not
-  imported, `govulncheck` and the unit tests. Pull request CI runs the same gate plus a container image
-  build (`just ci` runs both and needs a Docker daemon).
-- `integration_test.go` (`//go:build integration`) needs a live OpenBao and a real GitHub App. It
-  never runs in CI; compile it with `go vet -tags integration ./...`.
+- `just check` runs the formatter check, `golangci-lint`, `go vet`, the check that the
+  `hashicorp/vault` SDK is not imported, `govulncheck` and the unit tests. Pull request CI runs the
+  `test` job (`docs-check` and `just check`) plus `integration`, `image`, `privacy-sweep` and
+  `zizmor` (`just ci` runs `check` and `image` and needs a Docker daemon).
+- `just test-integration </dev/null` runs `integration_test.go` (`//go:build integration`) against a
+  local OpenBao dev server with a stubbed GitHub API; it needs `bao` on `PATH` and no GitHub
+  credentials, and runs in CI's `integration` job. Setting `BASE_URL` points it at a real GitHub
+  API, which stays maintainer-only.
 - A red `just check` from `govulncheck` can be a newly published standard library vulnerability
   rather than your change: read the finding first.
 - Never put an App id, installation id, key or token material, tailnet address, role name or policy

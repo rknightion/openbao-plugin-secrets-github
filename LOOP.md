@@ -36,17 +36,20 @@ gh workflow run red-proof.yml --repo rknightion/openbao-plugin-secrets-github -f
 
 ## Credentials
 
-- The live OpenBao on camden and the real GitHub App belong to the root. `integration_test.go`
-  (`//go:build integration`) never runs in CI or in a lane; a lane may only compile it with
-  `go vet -tags integration ./...`.
+- The live OpenBao on camden and the real GitHub App belong to the root. The default
+  `just test-integration </dev/null` run uses a local OpenBao dev server with a stubbed GitHub API,
+  needs no GitHub credentials, and runs in CI's `integration` job. Setting `BASE_URL` points
+  `integration_test.go` (`//go:build integration`) at a real API, which stays maintainer-only.
 
 ## Traps
 
-- The local gate is not the whole CI: the `hashicorp/vault` import grep and `govulncheck ./...` live
-  in `ci.yml` (`ci-success` needs `test`, `image`, `vuln`). A red `vuln` can be a newly published
-  stdlib CVE with no code change: read the finding before assigning it.
-- `.golangci.yml` is inherited from upstream and CI never runs it, so lint findings are advisory
-  unless a task says otherwise. Never put it in a definition of done.
+- `just check` is not the whole CI: the `test` job also runs the `docs-check` step, and `ci-success`
+  needs `test`, `integration`, `image`, `privacy-sweep` and `zizmor`. `govulncheck ./...` and the
+  `hashicorp/vault` import check run inside `just check` (there is no separate `vuln` job). A red
+  `just audit` or `test` job can be a newly published stdlib CVE with no code change: read the
+  finding before assigning it.
+- CI's `test` job runs `just check`, whose `lint` recipe runs `golangci-lint run ./...` against
+  `.golangci.yml`. Lint findings fail the `test` job.
 - `go build -ldflags -X` on an unresolvable symbol path is ignored without error. A task touching
   `publish.yml`, the injected symbols or the module path closes only on `/info` returning non-empty
   values from a real published artefact, never on a green build.

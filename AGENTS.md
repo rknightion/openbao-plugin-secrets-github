@@ -76,14 +76,18 @@ with `is "gotest.tools/assert/cmp"`. `testBackend(t, failVerbs...)` returns a ba
 the error paths are covered, not with mocks. Sentinel errors are the package's own `Error` string
 type (`const errFoo = Error("...")`), compared by value.
 
-`integration_test.go` is behind `//go:build integration` and needs a live OpenBao plus real GitHub
-App credentials, so it never runs in CI. `just lint` compiles it under `go vet -tags integration`
-without executing it.
+`integration_test.go` is behind `//go:build integration`. `just test-integration </dev/null` starts a
+local OpenBao dev server with a stubbed GitHub API, needs `bao` on `PATH`, and needs no GitHub
+credentials; CI runs it in the `integration` job. Setting `BASE_URL` points the suite at a real
+GitHub API, which stays maintainer-only. `just lint` compiles the build tag under
+`go vet -tags integration`.
 
 ## Task interface
 
-`just check` is the gate, and is exactly what CI's `test` job enforces - including the
-`hashicorp/vault` import check and `govulncheck`, so nothing passes locally and then fails in CI.
+`just check` is the local gate that CI's `test` job runs - including `golangci-lint`, the
+`hashicorp/vault` import check and `govulncheck`. CI also runs the `docs-check` step in `test`,
+plus the `integration`, `image`, `privacy-sweep` and `zizmor` jobs, so a local `just check` does not
+cover every pull-request check.
 
 Run `just` with stdin from `/dev/null`, so a `[confirm]` recipe fails fast instead of blocking a
 non-interactive session.
@@ -104,12 +108,12 @@ permission set) is denied on camden purely because it does not match that policy
 one that collides with that prefix, silently reopens an unrestricted mint. Say so in the PR if you
 touch them.
 
-**Releases are hash-pinned.** `go build` stamps the commit SHA into the binary, so the hash is a
-function of commit plus build inputs, not of source alone, and camden pins that hash with
-`plugin_download_behavior = "fail"` - a mismatch stops OpenBao starting. Never re-run publish for a
-version camden has pinned; cut a new one. The `go` directive in `go.mod` carries a full patch
-version and is what `setup-go` reads, so it selects the stdlib every release ships: bumping it is a
-deliberate hash change needing the full re-pin procedure in
+**Releases are hash-pinned.** `publish.yml` builds with `-buildvcs=false` and injects the commit SHA
+through `-ldflags -X`, so the hash is still a function of commit plus build inputs, not of source
+alone, and camden pins that hash with `plugin_download_behavior = "fail"` - a mismatch stops OpenBao
+starting. Never re-run publish for a version camden has pinned; cut a new one. The `go` directive in
+`go.mod` carries a full patch version and is what `setup-go` reads, so it selects the stdlib every
+release ships: bumping it is a deliberate hash change needing the full re-pin procedure in
 `~/repos/chat-personal/camden/openbao/runbooks/UPDATE-ROLLBACK.md`, not a quiet patch.
 
 ## `gh` resolves to the WRONG repo here - always pass `--repo`
