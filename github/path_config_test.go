@@ -2,6 +2,17 @@ package github
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1474,6 +1485,249 @@ func TestBackend_PathConfigConcurrentMutations(t *testing.T) {
 				PrvKey:                    testPrvKeyValid,
 				BaseURL:                   testBaseURLValid,
 				ExcludeRepositoryMetadata: true,
+			})
+		}
+	})
+}
+
+func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
+	t.Parallel()
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NilError(t, err)
+
+	rsaPKCS8DER, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	assert.NilError(t, err)
+	rsaPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PRIVATE KEY",
+		Bytes: rsaPKCS8DER,
+	})))
+
+	t.Run("ValidPKCS8MintsToken", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := context.Background()
+		b, storage := testBackend(t)
+
+		var verifiedJWT atomic.Bool
+		ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && r.URL.Path == fmt.Sprintf("/app/installations/%d/access_tokens", testInsID1) {
+				auth := r.Header.Get("Authorization")
+				token, ok := strings.CutPrefix(auth, "Bearer ")
+				assert.Assert(t, ok, "expected Bearer JWT header, got %q", auth)
+
+				parts := strings.Split(token, ".")
+				assert.Equal(t, len(parts), 3)
+
+				sig, sigErr := base64.RawURLEncoding.DecodeString(parts[2])
+				assert.NilError(t, sigErr)
+
+				digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+				assert.NilError(t, rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest[:], sig))
+				verifiedJWT.Store(true)
+
+				body, marshalErr := json.Marshal(map[string]any{
+					"token":      testToken,
+					"expires_at": testTokenExp,
+				})
+				assert.NilError(t, marshalErr)
+				w.WriteHeader(http.StatusCreated)
+				_, writeErr := w.Write(body)
+				assert.Check(t, writeErr)
+				return
+			}
+
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer ts.Close()
+
+		resp, writeErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID:   testAppID1,
+				keyPrvKey:  rsaPKCS8PEM,
+				keyBaseURL: ts.URL,
+			},
+		})
+		assert.NilError(t, writeErr)
+		assert.Assert(t, is.Nil(resp))
+
+		stored, cfgErr := b.Config(ctx, storage)
+		assert.NilError(t, cfgErr)
+		assert.Equal(t, stored.PrvKey, rsaPKCS8PEM)
+
+		readResp, readErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.ReadOperation,
+			Path:      pathPatternConfig,
+		})
+		assert.NilError(t, readErr)
+		assert.Equal(t, readResp.Data[keyPrvKey], "<configured>")
+
+		trustBackendTestServer(t, b, storage, ts)
+
+		tokenResp, tokenErr := b.HandleRequest(ctx, &logical.Request{
+			Storage:   storage,
+			Operation: logical.CreateOperation,
+			Path:      pathPatternToken,
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+			},
+		})
+		assert.NilError(t, tokenErr)
+		assert.Assert(t, tokenResp != nil)
+		assert.Equal(t, tokenResp.Data["token"], testToken)
+		assert.Equal(t, tokenResp.Data["expires_at"], testTokenExp)
+		assert.Equal(t, tokenResp.Data["hashed_token"], testTokenHash)
+		assert.Assert(t, verifiedJWT.Load())
+	})
+
+	t.Run("InvalidAndUnsupportedKeysRejected", func(t *testing.T) {
+		t.Parallel()
+
+		ecKey, ecErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		assert.NilError(t, ecErr)
+
+		ecPKCS8DER, ecMarshalErr := x509.MarshalPKCS8PrivateKey(ecKey)
+		assert.NilError(t, ecMarshalErr)
+		ecPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: ecPKCS8DER,
+		})))
+
+		ecPKCS1DER, ecPKCS1Err := x509.MarshalECPrivateKey(ecKey)
+		assert.NilError(t, ecPKCS1Err)
+		ecPrivatePEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "EC PRIVATE KEY",
+			Bytes: ecPKCS1DER,
+		})))
+
+		_, edKey, edErr := ed25519.GenerateKey(rand.Reader)
+		assert.NilError(t, edErr)
+		edPKCS8DER, edMarshalErr := x509.MarshalPKCS8PrivateKey(edKey)
+		assert.NilError(t, edMarshalErr)
+		edPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: edPKCS8DER,
+		})))
+
+		pubDER, pubErr := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+		assert.NilError(t, pubErr)
+		pubPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "PUBLIC KEY",
+			Bytes: pubDER,
+		})))
+
+		corruptPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "PRIVATE KEY",
+			Bytes: []byte("corrupt-pkcs8-key-bytes"),
+		})))
+		corruptPKCS1PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "RSA PRIVATE KEY",
+			Bytes: []byte("corrupt-pkcs1-key-bytes"),
+		})))
+		encryptedPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type:  "ENCRYPTED PRIVATE KEY",
+			Bytes: []byte("encrypted-pkcs8-key-bytes"),
+		})))
+		encryptedLegacyRSAPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+			Type: "RSA PRIVATE KEY",
+			Headers: map[string]string{
+				"Proc-Type": "4,ENCRYPTED",
+				"DEK-Info":  "AES-128-CBC,0123456789ABCDEF0123456789ABCDEF",
+			},
+			Bytes: []byte("encrypted-legacy-rsa-bytes"),
+		})))
+
+		cases := []struct {
+			name   string
+			prvKey string
+		}{
+			{
+				name:   "ECDSAPKCS8",
+				prvKey: ecPKCS8PEM,
+			},
+			{
+				name:   "Ed25519PKCS8",
+				prvKey: edPKCS8PEM,
+			},
+			{
+				name:   "CorruptPKCS8",
+				prvKey: corruptPKCS8PEM,
+			},
+			{
+				name:   "CorruptPKCS1",
+				prvKey: corruptPKCS1PEM,
+			},
+			{
+				name:   "TrailingGarbageAfterPKCS8",
+				prvKey: rsaPKCS8PEM + "\ntrailing-garbage",
+			},
+			{
+				name:   "PublicKeyPEM",
+				prvKey: pubPEM,
+			},
+			{
+				name:   "ECPrivateKeyPEM",
+				prvKey: ecPrivatePEM,
+			},
+			{
+				name:   "EncryptedPrivateKeyPEM",
+				prvKey: encryptedPKCS8PEM,
+			},
+			{
+				name:   "EncryptedLegacyRSAPEM",
+				prvKey: encryptedLegacyRSAPEM,
+			},
+			{
+				name:   "NonPEMInput",
+				prvKey: "not-a-pem-private-key-secret-value",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+
+				ctx := context.Background()
+				b, storage := testBackend(t)
+
+				initial := &Config{
+					AppID:   testAppID1,
+					PrvKey:  testPrvKeyValid,
+					BaseURL: testBaseURLValid,
+				}
+				entry, entryErr := logical.StorageEntryJSON(pathPatternConfig, initial)
+				assert.NilError(t, entryErr)
+				assert.NilError(t, storage.Put(ctx, entry))
+
+				resp, reqErr := b.HandleRequest(ctx, &logical.Request{
+					Storage:   storage,
+					Operation: logical.UpdateOperation,
+					Path:      pathPatternConfig,
+					Data: map[string]any{
+						keyPrvKey: tc.prvKey,
+					},
+				})
+				assert.Assert(t, is.Nil(resp))
+				assert.Assert(t, reqErr != nil)
+				assertUnwrappedCodedError(t, reqErr, http.StatusBadRequest)
+
+				errMsg := reqErr.Error()
+				assert.Assert(t, !strings.Contains(errMsg, "BEGIN"), "error leaked PEM header: %s", errMsg)
+				assert.Assert(t, !strings.Contains(errMsg, "END"), "error leaked PEM footer: %s", errMsg)
+				for line := range strings.SplitSeq(tc.prvKey, "\n") {
+					trimmed := strings.TrimSpace(line)
+					if len(trimmed) >= 8 && !strings.HasPrefix(trimmed, "-----") {
+						assert.Assert(t, !strings.Contains(errMsg, trimmed), "error leaked key material: %s", errMsg)
+					}
+				}
+
+				stored, cfgErr := b.Config(ctx, storage)
+				assert.NilError(t, cfgErr)
+				assert.DeepEqual(t, stored, initial)
 			})
 		}
 	})
