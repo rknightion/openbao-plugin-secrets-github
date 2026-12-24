@@ -11,7 +11,7 @@ govulncheck_version := "1.10.0"
 goimports_version := "0.53.0"
 
 # renovate: datasource=github-releases depName=openbao/openbao
-bao_version := "2.7.3"
+bao_version := "2.7.4"
 
 tools := justfile_directory() / ".tools"
 export PATH := tools + ":" + env('PATH')
