@@ -127,49 +127,40 @@ func testBackendPathConfigCreateUpdate(t *testing.T, op logical.Operation) {
 		assert.DeepEqual(t, testBaseURLValid, config.BaseURL)
 	})
 
-	tcConfig := map[string]map[string]any{
-		"Installation": {
-			keyAppID:   testAppID2,
-			keyPrvKey:  testPrvKeyValid,
-			keyBaseURL: testBaseURLValid,
-		},
-		"Organization": {
-			keyAppID:   testAppID2,
-			keyPrvKey:  testPrvKeyValid,
-			keyBaseURL: testBaseURLValid,
-		},
+	cfgData := map[string]any{
+		keyAppID:   testAppID2,
+		keyPrvKey:  testPrvKeyValid,
+		keyBaseURL: testBaseURLValid,
 	}
 
-	for name, v := range tcConfig {
-		t.Run("Exist"+name, func(t *testing.T) {
-			t.Parallel()
+	t.Run("Exist", func(t *testing.T) {
+		t.Parallel()
 
-			b, storage := testBackend(t)
+		b, storage := testBackend(t)
 
-			entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
-				AppID: testAppID1,
-			})
-			assert.NilError(t, err)
-			assert.Assert(t, entry != nil)
-
-			assert.NilError(t, storage.Put(context.Background(), entry))
-
-			_, err = b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   storage,
-				Operation: op,
-				Path:      pathPatternConfig,
-				Data:      v,
-			})
-			assert.NilError(t, err)
-
-			config, err := b.Config(context.Background(), storage)
-			assert.NilError(t, err)
-			assert.Assert(t, config != nil)
-			assert.Equal(t, testAppID2, config.AppID)
-
-			assert.DeepEqual(t, testBaseURLValid, config.BaseURL)
+		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+			AppID: testAppID1,
 		})
-	}
+		assert.NilError(t, err)
+		assert.Assert(t, entry != nil)
+
+		assert.NilError(t, storage.Put(context.Background(), entry))
+
+		_, err = b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternConfig,
+			Data:      cfgData,
+		})
+		assert.NilError(t, err)
+
+		config, err := b.Config(context.Background(), storage)
+		assert.NilError(t, err)
+		assert.Assert(t, config != nil)
+		assert.Equal(t, testAppID2, config.AppID)
+
+		assert.DeepEqual(t, testBaseURLValid, config.BaseURL)
+	})
 
 	t.Run("FailedStorageRetrieve", func(t *testing.T) {
 		t.Parallel()
@@ -185,24 +176,22 @@ func testBackendPathConfigCreateUpdate(t *testing.T, op logical.Operation) {
 		assert.Assert(t, is.Nil(resp))
 	})
 
-	for name, v := range tcConfig {
-		t.Run("FailedStoragePersist"+name, func(t *testing.T) {
-			t.Parallel()
+	t.Run("FailedStoragePersist", func(t *testing.T) {
+		t.Parallel()
 
-			b, storage := testBackend(t, failVerbPut)
+		b, storage := testBackend(t, failVerbPut)
 
-			resp, err := b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   storage,
-				Operation: op,
-				Path:      pathPatternConfig,
-				Data:      v,
-			})
-			assert.ErrorContains(t, err, errConfPersist.Error())
-			assert.Assert(t, is.Nil(resp))
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: op,
+			Path:      pathPatternConfig,
+			Data:      cfgData,
 		})
-	}
+		assert.ErrorContains(t, err, errConfPersist.Error())
+		assert.Assert(t, is.Nil(resp))
+	})
 
-	t.Run("FailedValidation", func(t *testing.T) {
+	t.Run("InvalidPrivateKey", func(t *testing.T) {
 		t.Parallel()
 
 		b, storage := testBackend(t)

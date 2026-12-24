@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	errBody                           = Error("error body")
 	errClientConfigNil                = Error("client configuration was nil")
 	errExpiredAccessToken             = Error("access token expires_at is not in the future")
 	errInvalidTokenExpiry             = Error("access token response missing valid expires_at")
