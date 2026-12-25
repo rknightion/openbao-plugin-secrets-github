@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -22,7 +23,7 @@ const (
 	keyAppID                      = "app_id"
 	descAppID                     = "Application ID of the GitHub App."
 	keyPrvKey                     = "prv_key"
-	descPrvKey                    = "Private key for signing GitHub access token requests (JWTs)."
+	descPrvKey                    = "PEM-encoded RSA private key (PKCS#1 or PKCS#8) for signing GitHub access token requests (JWTs)."
 	keyBaseURL                    = "base_url"
 	descBaseURL                   = "HTTPS base URL for API requests (defaults to the public GitHub API)."
 	keyExcludeRepositoryMetadata  = "exclude_repository_metadata"
@@ -36,7 +37,7 @@ Configure the GitHub secrets plugin.
 var pathConfigHelpDesc = fmt.Sprintf(`
 Configure the GitHub secrets plugin using the above parameters.
 
-NOTE: %q must be in PEM PKCS#1 RSAPrivateKey format.`, keyPrvKey)
+NOTE: %q must be a PEM-encoded RSA private key in PKCS#1 (RSA PRIVATE KEY) or PKCS#8 (PRIVATE KEY) format.`, keyPrvKey)
 
 // pathConfig defines the /github/config base path on the backend.
 func (b *backend) pathConfig() *framework.Path {
@@ -120,6 +121,9 @@ func (b *backend) pathConfigWrite(
 	req *logical.Request,
 	d *framework.FieldData,
 ) (*logical.Response, error) {
+	b.configLock.Lock()
+	defer b.configLock.Unlock()
+
 	c, err := b.Config(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -128,7 +132,7 @@ func (b *backend) pathConfigWrite(
 	// Update the configuration.
 	changed, err := c.update(d, b.allowInsecureHTTP)
 	if err != nil {
-		return nil, logical.CodedError(400, err.Error())
+		return nil, logical.CodedError(http.StatusBadRequest, err.Error())
 	}
 
 	// Persist only if changed.
@@ -157,6 +161,9 @@ func (b *backend) pathConfigDelete(
 	req *logical.Request,
 	_ *framework.FieldData,
 ) (*logical.Response, error) {
+	b.configLock.Lock()
+	defer b.configLock.Unlock()
+
 	if err := req.Storage.Delete(ctx, pathPatternConfig); err != nil {
 		return nil, fmt.Errorf("%w: %w", errConfDelete, err)
 	}

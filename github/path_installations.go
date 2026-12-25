@@ -15,22 +15,39 @@ import (
 const pathPatternInstallations = "installations"
 
 const (
+	keyDetailed  = "detailed"
+	descDetailed = "Return installation metadata (id, account_type, repository_selection, permissions, suspended_at) instead of installation IDs only."
+)
+
+const (
 	pathInstallationsHelpSyn = `
 List GitHub App installations associated with this plugin's configuration.
 `
 	pathInstallationsHelpDesc = `
-This endpoint returns a mapping of GitHub organization names to their
-corresponding installation IDs for the App associated with this plugin's
+This endpoint returns a mapping of GitHub account or organisation login names to
+their corresponding installation IDs for the App associated with this plugin's
 configuration. It automatically handles GitHub API pagination, combining results
 from all pages into a single response. This ensures complete results even for
-GitHub Apps installed on many organizations.
+GitHub Apps installed on many organisations.
+
+Pass detailed=true to return an object per login containing id, account_type,
+repository_selection, permissions, and suspended_at (null when not suspended)
+with no extra GitHub API requests. Anyone authorised to read this path can also
+read the App's granted permissions (no token or key material is returned).
 `
 )
 
 func (b *backend) pathInstallations() *framework.Path {
 	return &framework.Path{
 		Pattern: pathPatternInstallations,
-		Fields:  map[string]*framework.FieldSchema{},
+		Fields: map[string]*framework.FieldSchema{
+			keyDetailed: {
+				Type:        framework.TypeBool,
+				Description: descDetailed,
+				Required:    false,
+				Default:     false,
+			},
+		},
 		Operations: map[logical.Operation]framework.OperationHandler{
 			// As per the issue request in https://git.io/JUhRk, allow Vault
 			// Reads (i.e. HTTP GET) to also write the GitHub installations.
@@ -47,8 +64,18 @@ func (b *backend) pathInstallations() *framework.Path {
 func (b *backend) pathInstallationsRead(
 	ctx context.Context,
 	req *logical.Request,
-	_ *framework.FieldData,
+	d *framework.FieldData,
 ) (res *logical.Response, err error) {
+	rawDetailed, ok, err := d.GetOkErr(keyDetailed)
+	if err != nil {
+		return nil, logical.CodedError(400, err.Error())
+	}
+
+	detailed := false
+	if ok {
+		detailed = rawDetailed.(bool)
+	}
+
 	client, done, err := b.Client(ctx, req.Storage)
 	if err != nil {
 		return nil, err
@@ -56,8 +83,7 @@ func (b *backend) pathInstallationsRead(
 
 	defer done()
 
-	// Instrument and log the installations API call, recording status, duration and
-	// whether any constraints (permissions, repository IDs) were requested.
+	// Instrument and log the installations API call, recording status and duration.
 	defer func(begin time.Time) {
 		duration := time.Since(begin)
 		b.Logger().Debug("attempted to fetch installations",
@@ -70,5 +96,9 @@ func (b *backend) pathInstallationsRead(
 	}(time.Now())
 
 	// Perform the installations request.
+	if detailed {
+		return client.ListInstallationsDetailed(ctx)
+	}
+
 	return client.ListInstallations(ctx)
 }

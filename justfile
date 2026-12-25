@@ -2,16 +2,16 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # Reviewed source-gate tool versions shared by every installation path.
 # renovate: datasource=github-releases depName=golangci/golangci-lint
-golangci_lint_version := "2.15.0"
+golangci_lint_version := "2.16.0"
 
 # renovate: datasource=go depName=golang.org/x/vuln
-govulncheck_version := "1.10.0"
+govulncheck_version := "1.11.0"
 
 # renovate: datasource=go depName=golang.org/x/tools
-goimports_version := "0.53.0"
+goimports_version := "0.54.0"
 
 # renovate: datasource=github-releases depName=openbao/openbao
-bao_version := "2.7.3"
+bao_version := "2.7.4"
 
 tools := justfile_directory() / ".tools"
 export PATH := tools + ":" + env('PATH')

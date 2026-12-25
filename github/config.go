@@ -1,8 +1,11 @@
 package github
 
 import (
+	"bytes"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -23,7 +26,9 @@ const (
 	errUnableToParseBaseURL = Error("unable to parse base URL")
 	errBaseURLMustUseHTTPS  = Error("base URL must use HTTPS")
 	errBaseURLMissingHost   = Error("base URL must include a host")
+	errBaseURLHasUserInfo   = Error("base URL must not include user information")
 	errInsecureBaseURLLocal = Error("insecure base URL must use a loopback host")
+	errAppIDMustBePositive  = Error("app_id must be a positive integer")
 	errFieldDataNil         = Error("field data passed for updating was nil")
 	errKeyNotPEMFormat      = Error("key is not a PEM formatted RSA private key")
 	errBaseURLNeedsPrvKey   = Error("prv_key must be provided when changing base_url")
@@ -31,8 +36,9 @@ const (
 
 // Config holds all configuration for the backend.
 type Config struct {
-	// PrvKey is the private for signing GitHub access token requests (JWTs).
-	// NOTE: Should be in a PEM PKCS#1 RSAPrivateKey format.
+	// PrvKey is the private key for signing GitHub access token requests (JWTs).
+	// NOTE: Must be a PEM-encoded RSA private key in PKCS#1 (RSA PRIVATE KEY)
+	// or PKCS#8 (PRIVATE KEY) format.
 	PrvKey string `json:"prv_key"`
 
 	// BaseURL is the base URL for API requests.
@@ -100,7 +106,12 @@ func (c *Config) update(d *framework.FieldData, allowInsecureHTTP bool) (bool, e
 	}
 
 	if appID, ok := d.GetOk(keyAppID); ok {
-		if nv := appID.(int); next.AppID != nv {
+		nv := appID.(int)
+		if nv <= 0 {
+			return false, errAppIDMustBePositive
+		}
+
+		if next.AppID != nv {
 			next.AppID = nv
 			changed = true
 		}
@@ -146,7 +157,18 @@ func validateBaseURLUpdate(
 func parseBaseURL(rawBaseURL string, allowInsecureHTTP bool) (*url.URL, error) {
 	baseURL, err := url.ParseRequestURI(rawBaseURL)
 	if err != nil {
+		// Strip *url.Error.URL so malformed URLs containing userinfo never
+		// repeat credentials in error messages.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Err != nil {
+			return nil, fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
+		}
+
 		return nil, err
+	}
+
+	if baseURL.User != nil {
+		return nil, errBaseURLHasUserInfo
 	}
 
 	if baseURL.Hostname() == "" {
@@ -188,14 +210,34 @@ func insecureHTTPAllowed() bool {
 }
 
 func validatePrvKeyStr(k string) error {
-	pemKey, _ := pem.Decode([]byte(k))
-	if pemKey == nil || pemKey.Type != "RSA PRIVATE KEY" {
+	pemKey, rest := pem.Decode([]byte(k))
+	if pemKey == nil || len(bytes.TrimSpace(rest)) != 0 {
 		return errKeyNotPEMFormat
 	}
 
-	if _, err := x509.ParsePKCS1PrivateKey(pemKey.Bytes); err != nil {
-		return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+	if _, encrypted := pemKey.Headers["Proc-Type"]; encrypted {
+		return errKeyNotPEMFormat
 	}
 
-	return nil
+	switch pemKey.Type {
+	case "RSA PRIVATE KEY":
+		if _, err := x509.ParsePKCS1PrivateKey(pemKey.Bytes); err != nil {
+			return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+		}
+
+		return nil
+	case "PRIVATE KEY":
+		parsedKey, err := x509.ParsePKCS8PrivateKey(pemKey.Bytes)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUnableToParsePrvKey, err)
+		}
+
+		if _, ok := parsedKey.(*rsa.PrivateKey); !ok {
+			return errKeyNotPEMFormat
+		}
+
+		return nil
+	default:
+		return errKeyNotPEMFormat
+	}
 }

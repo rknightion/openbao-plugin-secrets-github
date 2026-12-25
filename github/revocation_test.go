@@ -138,6 +138,46 @@ func TestBackend_Revoke(t *testing.T) {
 		assert.Assert(t, testRevokeMetricCount(t, "false") > failures)
 	})
 
+	t.Run("FailedRevokeIncludesUpstreamHeaders", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+		b.allowInsecureHTTP = true
+
+		ts := httptest.NewServer(http.HandlerFunc(
+			func(w http.ResponseWriter, _ *http.Request) {
+				t.Helper()
+
+				w.Header().Set("X-GitHub-Request-Id", "REQ-REVOKE-HDR")
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"rate limit"}`))
+			}),
+		)
+		defer ts.Close()
+
+		failures := testRevokeMetricCount(t, "false")
+
+		r, err := b.HandleRequest(context.Background(), &logical.Request{
+			Storage:   storage,
+			Operation: logical.RevokeOperation,
+			Secret: &logical.Secret{
+				InternalData: map[string]any{
+					"secret_type":    backendSecretType,
+					keyRevocationURL: ts.URL + "/installation/token",
+				},
+			},
+			Data: map[string]any{
+				"token": testToken,
+			},
+		})
+		assert.ErrorContains(t, err, errUnableToRevokeAccessToken.Error())
+		assert.ErrorContains(t, err, "request_id=REQ-REVOKE-HDR")
+		assert.ErrorContains(t, err, "retry_after=60")
+		assert.Assert(t, is.Nil(r))
+		assert.Assert(t, testRevokeMetricCount(t, "false") > failures)
+	})
+
 	t.Run("TokenFromInternalDataOnly", func(t *testing.T) {
 		t.Parallel()
 

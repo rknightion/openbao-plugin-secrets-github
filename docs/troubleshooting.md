@@ -9,22 +9,55 @@ reader: operator
 
 ## Config write rejected: "unable to parse private key" / "key is not a PEM formatted RSA private key"
 
-**Cause.** `github/config`'s `prv_key` field must decode as a PEM block of type
-`RSA PRIVATE KEY` (PKCS#1), and that block must itself parse as a valid RSA private key. A key in
-PKCS#8 (`BEGIN PRIVATE KEY`) format, a key with stray whitespace or line-ending corruption from
-copy-paste, or a non-key file entirely will fail this check.
+**Cause.** `github/config`'s `prv_key` field must decode as a single PEM block of type
+`RSA PRIVATE KEY` (PKCS#1) or `PRIVATE KEY` (PKCS#8), and that block must parse as an unencrypted
+RSA private key. Non-RSA keys (such as ECDSA or Ed25519), password-protected keys, trailing data
+after the PEM block, stray whitespace or line-ending corruption from copy-paste, or a non-key file
+will fail this check.
 
-**Fix.** Use the private key exactly as GitHub generates it when you download it from the App's
-settings page. When passing it on the CLI, use `prv_key=@path/to/key.pem` so the file's bytes are
-read directly rather than retyped or re-escaped.
+**Fix.** Supply an unencrypted PEM-encoded RSA private key in PKCS#1 (`RSA PRIVATE KEY`) or
+PKCS#8 (`PRIVATE KEY`) format, such as the key GitHub generates when you download it from the
+App's settings page. When passing it on the CLI, use `prv_key=@path/to/key.pem` so the file's
+bytes are read directly rather than retyped or re-escaped.
+
+## Config write rejected: "app_id must be a positive integer"
+
+**Cause.** `github/config` received an explicit `app_id` of `0` or a negative integer. The write
+returns HTTP 400 and leaves the stored configuration unchanged.
+
+**Fix.** Supply your GitHub App's positive numeric Application ID, or omit `app_id` when performing
+a partial update of other fields.
 
 ## Config write rejected: "unable to parse base URL"
 
-**Cause.** `base_url` must be an absolute HTTPS URL with a non-empty host. Plaintext HTTP, a bare
-hostname, a relative path, a hostless URL, or a malformed scheme is rejected before persistence.
+**Cause.** `base_url` must be an absolute HTTPS URL with a non-empty host and no user information.
+Plaintext HTTP, a bare hostname, a relative path, a hostless URL, embedded userinfo
+(`base URL must not include user information`), or a malformed scheme is rejected with HTTP 400
+before persistence. Embedded credentials are never repeated in the error message.
 
-**Fix.** Supply a full base URL, e.g. `https://github.example.com/api/v3` for GitHub Enterprise
-Server, or omit the field entirely to use the public GitHub API default.
+**Fix.** Supply a full HTTPS base URL without embedded userinfo, e.g.
+`https://github.example.com/api/v3` for GitHub Enterprise Server, or omit the field entirely to use
+the public GitHub API default.
+
+## Request fails with 400: "github/config is not configured"
+
+**Cause.** `github/token`, `github/token/:permissionset`, or `github/installations` was called
+while `app_id`, `prv_key`, or both were missing from `github/config` (for example on a new mount,
+after `bao delete github/config`, or halfway through a staged configuration). The HTTP 400 error
+starts with `failed to create an authenticated GitHub client` and names the missing fields.
+
+**Fix.** Write the missing `app_id` and `prv_key` fields to `github/config` and retry. Check
+`bao read github/config` to confirm `app_id` is positive and `prv_key` shows `<configured>`.
+
+## Request rejected: "installation_id must not be negative"
+
+**Cause.** A request to `github/token` or `github/permissionset/:name` supplied a negative
+`installation_id`. Negative values are rejected with HTTP 400 even when `org_name` is also set, and
+nothing is stored or sent to GitHub.
+
+**Fix.** Supply a positive numeric installation ID, or omit `installation_id` and supply
+`org_name` instead. Use `GET /github/installations` to look up valid installation IDs for the
+configured App.
 
 ## Write rejected: "unknown field" / "unknown fields"
 
@@ -49,16 +82,34 @@ sidesteps name-matching entirely.
 
 ## Token request fails with a GitHub API error (4xx/5xx)
 
-**Cause.** The engine forwards GitHub's own response when the access-token or installations
-request itself fails — a revoked App installation, an App with insufficient granted permissions
-for what was requested, a rate limit, or a genuine GitHub outage all surface this way. The error
-includes GitHub's HTTP status and a sanitised, bounded response body; see the
-[API reference](reference/api.md#get-githubinstallations).
+**Cause.** The engine forwards GitHub's own response when an access-token, installations or
+revocation call fails - a revoked App installation, an App with insufficient granted permissions
+for what was requested, a rate limit, clock skew on App JWT authentication, or a GitHub outage all
+surface this way. The error includes GitHub's HTTP status, a sanitised, bounded response body,
+`request_id` when GitHub sends `X-GitHub-Request-Id`, and `retry_after` or `ratelimit_reset` when
+GitHub signals a rate limit (`Retry-After` or `X-RateLimit-Reset` on HTTP 429, or HTTP 403 with
+`X-RateLimit-Remaining: 0` or `Retry-After`). The `vault_github_token_upstream_errors_total`
+counter in [Observability](observability.md#metrics) tracks these failures by `operation` and
+`reason`; see the [API reference](reference/api.md#get-githubinstallations).
 
-**Fix.** Read the embedded GitHub response body — it names the actual problem (e.g. "This app is
-not installed" vs. a permissions mismatch vs. a rate-limit message) far more specifically than
-this engine can. If it's a permission mismatch, check what the App is actually granted on GitHub
-against what was requested in `permissions`.
+**Fix.** Read the embedded GitHub response body and headers to isolate the cause:
+
+- **Request ID (`request_id`).** Quote this `X-GitHub-Request-Id` value when contacting GitHub
+  Support or correlating failures with GitHub's logs.
+- **Rate limits (`rate_limited`, `retry_after`, `ratelimit_reset`).** Wait until the `retry_after`
+  delay (seconds or HTTP date) or the `ratelimit_reset` Unix epoch timestamp passes before retrying.
+  Prefer `installation_id` over `org_name` on token requests so the engine avoids extra
+  `GET /app/installations` calls.
+- **Authentication errors (HTTP 401, `auth`).** On `token` or `installations` calls, check the
+  OpenBao host clock against NTP, because GitHub rejects App JWTs whose `iat` or `exp` falls
+  outside its clock-skew window, and verify `app_id` and `prv_key` match the GitHub App. On lease
+  revocation, HTTP 401 means the token is already expired or revoked and is treated as a success.
+- **Permissions or scope (`422` / `invalid`, `403` / `forbidden`).** Run
+  `bao read github/installations detailed=true` (see
+  [Reference: API](reference/api.md#get-githubinstallations)) to inspect each installation's
+  granted `permissions`, `repository_selection`, and `suspended_at` status, then check them against
+  what was requested in `permissions` or `repositories` (or whether the installation is
+  suspended).
 
 ## Request fails: "certificate signed by unknown authority"
 

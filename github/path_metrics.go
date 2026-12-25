@@ -17,8 +17,22 @@ import (
 )
 
 const (
-	prefixMetrics = "vault_github_token"
-	labelSuccess  = "success"
+	prefixMetrics  = "vault_github_token"
+	labelSuccess   = "success"
+	labelOperation = "operation"
+	labelReason    = "reason"
+
+	upstreamOpToken         = "token"
+	upstreamOpInstallations = "installations"
+	upstreamOpRevoke        = "revoke"
+
+	upstreamReasonAuth        = "auth"
+	upstreamReasonRateLimited = "rate_limited"
+	upstreamReasonForbidden   = "forbidden"
+	upstreamReasonNotFound    = "not_found"
+	upstreamReasonInvalid     = "invalid"
+	upstreamReasonServerError = "server_error"
+	upstreamReasonOther       = "other"
 )
 
 const (
@@ -37,8 +51,11 @@ Display GitHub secrets plugin metrics in a Prometheus exposition format.
 
 In addition to standard Go metrics, the following custom metrics are exposed:
 - %s_request_duration_seconds: a summary of token request latency and status
+- %s_installations_duration_seconds: a summary of installations request latency and status
+- %s_revocation_request_duration_seconds: a summary of token revocation latency and status
+- %s_upstream_errors_total: a counter of failed GitHub API responses labelled by operation and reason
 - %s_build_info: a constant with useful build information
-`, prefixMetrics, prefixMetrics)
+`, prefixMetrics, prefixMetrics, prefixMetrics, prefixMetrics, prefixMetrics)
 
 // requestDuration records useful metric data about backend token requests.
 var requestDuration = prometheus.NewSummaryVec(prometheus.SummaryOpts{
@@ -61,6 +78,12 @@ var revokeDuration = prometheus.NewSummaryVec(prometheus.SummaryOpts{
 	Objectives: map[float64]float64{0.5: 0.05, 0.9: 0.01, 0.99: 0.001},
 }, []string{labelSuccess})
 
+// upstreamErrors counts failed GitHub HTTP responses by operation and reason.
+var upstreamErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: fmt.Sprintf("%s_upstream_errors_total", prefixMetrics),
+	Help: "Total number of failed GitHub API responses by operation and reason.",
+}, []string{labelOperation, labelReason})
+
 func init() {
 	// Register standard and custom metric collectors globally.
 	prometheus.MustRegister(
@@ -69,7 +92,18 @@ func init() {
 		requestDuration,
 		installationsDuration,
 		revokeDuration,
+		upstreamErrors,
 	)
+}
+
+// observeUpstreamError increments the upstream error counter using fixed
+// operation and reason labels so request IDs and tenant identifiers never
+// appear on the unauthenticated /metrics endpoint.
+func observeUpstreamError(operation, reason string) {
+	upstreamErrors.With(prometheus.Labels{
+		labelOperation: operation,
+		labelReason:    reason,
+	}).Inc()
 }
 
 // observeTokenRequest records token mint latency using strictly bounded boolean

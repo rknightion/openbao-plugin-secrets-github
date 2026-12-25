@@ -17,7 +17,7 @@ separate config file. A process-level development override is described in
 | Field | Type | Required | Default | Description |
 |---|---|---|---|---|
 | `app_id` | integer | yes | — | The GitHub App's numeric Application ID. |
-| `prv_key` | string | yes | — | The App's private key for signing GitHub access token requests (JWTs). Must be PEM PKCS#1 `RSA PRIVATE KEY` format — anything else is rejected at write time. |
+| `prv_key` | string | yes | none | The App's private key for signing GitHub access token requests (JWTs). Must be a PEM-encoded RSA private key in PKCS#1 (`RSA PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`) format - anything else is rejected at write time. |
 | `base_url` | string | no | `https://api.github.com` | HTTPS base URL for GitHub API requests. Set this to a GitHub Enterprise Server instance's API base to target GHES instead of github.com. The URL must be absolute and include a host. |
 | `exclude_repository_metadata` | boolean | no | `false` | When `true`, trims a token response's `repositories` list down to bare repository names instead of full repository metadata objects, reducing response size and memory use for installations with many repositories. |
 
@@ -37,8 +37,12 @@ decision, not a global setting.
   support, so use either interchangeably.
 - Deleting the config (`bao delete github/config`) removes the stored configuration entirely and
   also invalidates the cached client. Reading config afterward returns an engine still bound to the
-  default `base_url`, but with no `app_id` or `prv_key` — token requests will fail until it is
-  reconfigured.
+  default `base_url`, but with no `app_id` or `prv_key` - token and installations requests return
+  HTTP 400 naming the missing fields until it is reconfigured.
+- Partial and staged writes are supported, and concurrent config writes and deletes are serialised
+  so overlapping partial updates do not overwrite each other. Until both `app_id` and `prv_key`
+  are stored, `github/token`, `github/token/:permissionset`, and `github/installations` return
+  HTTP 400 naming the missing fields.
 
 ### Read behaviour
 
@@ -48,10 +52,16 @@ it reads as an empty string.
 
 ### Validation
 
-- `prv_key` is parsed as PEM and then as a PKCS#1 RSA private key at write time. A key that fails
-  either parse is rejected with a 400 before it is ever persisted.
-- `base_url` must be an absolute HTTPS URL with a non-empty host. Plaintext HTTP, relative,
-  hostless, and malformed values are rejected with a 400 before credentials can use them.
+- `app_id`, when supplied, must be a positive integer (`> 0`). Writing `0` or a negative value is
+  rejected with HTTP 400 (`app_id must be a positive integer`) and leaves the stored configuration
+  unchanged. Partial updates that omit `app_id` are allowed.
+- `prv_key` is parsed as PEM and then as a PKCS#1 (`RSA PRIVATE KEY`) or PKCS#8 (`PRIVATE KEY`)
+  RSA private key at write time. A key that fails the PEM or RSA private key check, or uses any
+  other key type, is rejected with HTTP 400 before it is ever persisted.
+- `base_url` must be an absolute HTTPS URL with a non-empty host and no user information.
+  Plaintext HTTP, relative, hostless, userinfo-bearing, and malformed values are rejected with
+  HTTP 400 before credentials can use them, leaving the stored configuration unchanged. Errors
+  never repeat userinfo or credentials from the supplied URL.
 - Local HTTP is available only through the disabled-by-default, loopback-only development
   override described in [Security](security.md#configuration-write-validation).
 - Changing `base_url` when a private key (`prv_key`) is already configured requires supplying

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,6 +54,7 @@ const (
 const (
 	bestEffortRevokeLimit                  = 5 * time.Second
 	maxAccessTokenResponseBytes      int64 = 8 << 20
+	maxErrorHeaderBytes                    = 128
 	maxErrorResponseBytes            int64 = 16 << 10
 	maxInstallationLinkHeaderBytes         = 16 << 10
 	maxInstallationPageResponseBytes int64 = 4 << 20
@@ -429,10 +431,12 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 	defer res.Body.Close()
 
 	if statusCode(res.StatusCode).Unsuccessful() {
+		observeUpstreamError(upstreamOpToken, upstreamErrorReason(res))
+
 		return nil, fmt.Errorf(
 			"%w: %w",
 			errUnableToCreateAccessToken,
-			boundedUpstreamError(res.Status, res.Body),
+			boundedUpstreamError(res),
 		)
 	}
 
@@ -566,6 +570,17 @@ func hashedTokenFromValue(token any) (string, bool) {
 // account names and the values are corresponding installation IDs. In case of
 // an error during the fetch operation, it returns nil and the error.
 func (c *Client) ListInstallations(ctx context.Context) (*logical.Response, error) {
+	return c.listInstallations(ctx, false)
+}
+
+// ListInstallationsDetailed retrieves a list of App installations associated
+// with the client, returning metadata (id, account_type, repository_selection,
+// permissions, and suspended_at) keyed by account login.
+func (c *Client) ListInstallationsDetailed(ctx context.Context) (*logical.Response, error) {
+	return c.listInstallations(ctx, true)
+}
+
+func (c *Client) listInstallations(ctx context.Context, detailed bool) (*logical.Response, error) {
 	instResult, err := c.fetchInstallations(ctx)
 	if err != nil {
 		return nil, err
@@ -573,7 +588,28 @@ func (c *Client) ListInstallations(ctx context.Context) (*logical.Response, erro
 
 	installations := make(map[string]any, len(instResult))
 	for _, v := range instResult {
-		installations[v.Account.Login] = v.ID
+		if !detailed {
+			installations[v.Account.Login] = v.ID
+			continue
+		}
+
+		permissions := map[string]string{}
+		if v.Permissions != nil {
+			permissions = maps.Clone(v.Permissions)
+		}
+
+		var suspendedAt any
+		if v.SuspendedAt != nil {
+			suspendedAt = *v.SuspendedAt
+		}
+
+		installations[v.Account.Login] = map[string]any{
+			"id":                   v.ID,
+			"account_type":         v.Account.Type,
+			"repository_selection": v.RepositorySelection,
+			"permissions":          permissions,
+			"suspended_at":         suspendedAt,
+		}
 	}
 
 	return &logical.Response{Data: installations}, nil
@@ -764,10 +800,12 @@ func (c *Client) fetchInstallationsPage(
 	defer res.Body.Close()
 
 	if statusCode(res.StatusCode).Unsuccessful() {
+		observeUpstreamError(upstreamOpInstallations, upstreamErrorReason(res))
+
 		return nil, "", 0, fmt.Errorf(
 			"%w: %w",
 			errUnableToGetInstallations,
-			boundedUpstreamError(res.Status, res.Body),
+			boundedUpstreamError(res),
 		)
 	}
 
@@ -942,8 +980,10 @@ func finishBoundedDecode(
 	return responseBytes, readErr
 }
 
-func boundedUpstreamError(status string, body io.Reader) error {
-	bodyBytes, err := io.ReadAll(io.LimitReader(body, maxErrorResponseBytes+1))
+func boundedUpstreamError(res *http.Response) error {
+	meta := upstreamErrorHeaders(res)
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(res.Body, maxErrorResponseBytes+1))
 	if err != nil {
 		return err
 	}
@@ -958,11 +998,99 @@ func boundedUpstreamError(status string, body io.Reader) error {
 		bodySummary = strings.TrimSpace(bodySummary + " [truncated]")
 	}
 
-	if bodySummary == "" {
-		return errors.New(status)
+	prefix := res.Status
+	if meta != "" {
+		prefix = fmt.Sprintf("%s (%s)", res.Status, meta)
 	}
 
-	return fmt.Errorf("%s: %s", status, bodySummary)
+	if bodySummary == "" {
+		return errors.New(prefix)
+	}
+
+	return fmt.Errorf("%s: %s", prefix, bodySummary)
+}
+
+func upstreamErrorHeaders(res *http.Response) string {
+	if res == nil {
+		return ""
+	}
+
+	var parts []string
+
+	if reqID := sanitizeUpstreamHeaderValue(res.Header.Get("X-GitHub-Request-Id")); reqID != "" {
+		parts = append(parts, "request_id="+reqID)
+	}
+
+	if isRateLimitedResponse(res) {
+		if retryAfter := sanitizeUpstreamHeaderValue(res.Header.Get("Retry-After")); retryAfter != "" {
+			parts = append(parts, "retry_after="+retryAfter)
+		}
+
+		if reset := sanitizeUpstreamHeaderValue(res.Header.Get("X-RateLimit-Reset")); reset != "" {
+			parts = append(parts, "ratelimit_reset="+reset)
+		}
+	}
+
+	return strings.Join(parts, ", ")
+}
+
+func isRateLimitedResponse(res *http.Response) bool {
+	if res == nil {
+		return false
+	}
+
+	if res.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+
+	if res.StatusCode != http.StatusForbidden {
+		return false
+	}
+
+	if sanitizeUpstreamErrorBody(res.Header.Get("X-RateLimit-Remaining")) == "0" {
+		return true
+	}
+
+	return sanitizeUpstreamErrorBody(res.Header.Get("Retry-After")) != ""
+}
+
+func upstreamErrorReason(res *http.Response) string {
+	if isRateLimitedResponse(res) {
+		return upstreamReasonRateLimited
+	}
+
+	switch {
+	case res.StatusCode == http.StatusUnauthorized:
+		return upstreamReasonAuth
+	case res.StatusCode == http.StatusForbidden:
+		return upstreamReasonForbidden
+	case res.StatusCode == http.StatusNotFound:
+		return upstreamReasonNotFound
+	case res.StatusCode == http.StatusUnprocessableEntity:
+		return upstreamReasonInvalid
+	case res.StatusCode >= 500 && res.StatusCode < 600:
+		return upstreamReasonServerError
+	default:
+		return upstreamReasonOther
+	}
+}
+
+func sanitizeUpstreamHeaderValue(val string) string {
+	cleaned := sanitizeUpstreamErrorBody(val)
+	if len(cleaned) <= maxErrorHeaderBytes {
+		return cleaned
+	}
+
+	cut := 0
+	for i := range cleaned {
+		if i > maxErrorHeaderBytes {
+			break
+		}
+
+		cut = i
+	}
+
+	return strings.TrimSpace(cleaned[:cut] + " [truncated]")
 }
 
 func sanitizeUpstreamErrorBody(body string) string {
@@ -1027,14 +1155,18 @@ func getNextPageURL(linkHeader string, linkHeaderLimit int) (string, error) {
 	return "", nil
 }
 
-// Model the parts of a installations list response that we care about.
+// Model the parts of an installations list response that we care about.
 type (
 	account struct {
 		Login string `json:"login"`
+		Type  string `json:"type"`
 	}
 	installation struct {
-		Account account `json:"account"`
-		ID      int     `json:"id"`
+		Account             account           `json:"account"`
+		ID                  int               `json:"id"`
+		RepositorySelection string            `json:"repository_selection"`
+		Permissions         map[string]string `json:"permissions"`
+		SuspendedAt         *string           `json:"suspended_at"`
 	}
 )
 
@@ -1064,10 +1196,12 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 	defer res.Body.Close()
 
 	if !statusCode(res.StatusCode).Revoked() {
+		observeUpstreamError(upstreamOpRevoke, upstreamErrorReason(res))
+
 		return nil, fmt.Errorf(
 			"%w: %w",
 			errUnableToRevokeAccessToken,
-			boundedUpstreamError(res.Status, res.Body),
+			boundedUpstreamError(res),
 		)
 	}
 

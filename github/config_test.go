@@ -1,6 +1,9 @@
 package github
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -65,6 +68,18 @@ func generateTestRSAPrvKey(t *testing.T) string {
 	})))
 }
 
+func generateTestPKCS8Key(t *testing.T, key any) string {
+	t.Helper()
+
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	assert.NilError(t, err)
+
+	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PRIVATE KEY",
+		Bytes: der,
+	})))
+}
+
 func TestParseBaseURLAllowsExplicitDevelopmentHTTP(t *testing.T) {
 	t.Parallel()
 
@@ -87,6 +102,42 @@ func TestConfig_Update(t *testing.T) {
 	t.Parallel()
 
 	secondPrvKey := generateTestRSAPrvKey(t)
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NilError(t, err)
+	rsaPKCS8Key := generateTestPKCS8Key(t, rsaKey)
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	assert.NilError(t, err)
+	ecPKCS8Key := generateTestPKCS8Key(t, ecKey)
+
+	ecPKCS1DER, err := x509.MarshalECPrivateKey(ecKey)
+	assert.NilError(t, err)
+	ecPrivateKeyPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "EC PRIVATE KEY",
+		Bytes: ecPKCS1DER,
+	})))
+
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	assert.NilError(t, err)
+	edPKCS8Key := generateTestPKCS8Key(t, edKey)
+
+	pubDER, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	assert.NilError(t, err)
+	pubKeyPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PUBLIC KEY",
+		Bytes: pubDER,
+	})))
+
+	corruptPKCS8Key := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "PRIVATE KEY",
+		Bytes: []byte("corrupt-pkcs8-bytes"),
+	})))
+
+	encryptedPKCS8Key := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
+		Type:  "ENCRYPTED PRIVATE KEY",
+		Bytes: []byte("encrypted-pkcs8-bytes"),
+	})))
 
 	cases := []struct {
 		err     error
@@ -182,6 +233,50 @@ func TestConfig_Update(t *testing.T) {
 			},
 			changed: false,
 			err:     errBaseURLMissingHost,
+		},
+		{
+			name: "BaseURLUserInfo",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyBaseURL: "https://example-user@github.example.com/api/v3",
+				},
+			},
+			changed: false,
+			err:     errBaseURLHasUserInfo,
+		},
+		{
+			name: "AppIDZero",
+			new: &Config{
+				AppID: testAppID1,
+			},
+			exp: &Config{
+				AppID: testAppID1,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyAppID: 0,
+				},
+			},
+			changed: false,
+			err:     errAppIDMustBePositive,
+		},
+		{
+			name: "AppIDNegative",
+			new: &Config{
+				AppID: testAppID1,
+			},
+			exp: &Config{
+				AppID: testAppID1,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyAppID: -5,
+				},
+			},
+			changed: false,
+			err:     errAppIDMustBePositive,
 		},
 		{
 			name: "BaseURLCanonicalizesHTTPSScheme",
@@ -433,6 +528,115 @@ func TestConfig_Update(t *testing.T) {
 			},
 			changed: false,
 			err:     errUnableToParsePrvKey,
+		},
+		{
+			name: "PrivateKeyPKCS8RSAVerbatim",
+			new:  &Config{},
+			exp: &Config{
+				PrvKey: rsaPKCS8Key,
+			},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: rsaPKCS8Key,
+				},
+			},
+			changed: true,
+		},
+		{
+			name: "PrivateKeyPKCS8ECDSARejected",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: ecPKCS8Key,
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyPKCS8Ed25519Rejected",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: edPKCS8Key,
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyPKCS8Corrupt",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: corruptPKCS8Key,
+				},
+			},
+			changed: false,
+			err:     errUnableToParsePrvKey,
+		},
+		{
+			name: "PrivateKeyPKCS1TrailingGarbage",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: testPrvKeyValid + "\ntrailing-garbage",
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyPKCS8TrailingGarbage",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: rsaPKCS8Key + "\ntrailing-garbage",
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyPublicPEMRejected",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: pubKeyPEM,
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyECPrivatePEMRejected",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: ecPrivateKeyPEM,
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
+		},
+		{
+			name: "PrivateKeyEncryptedPKCS8Rejected",
+			new:  &Config{},
+			exp:  &Config{},
+			data: &framework.FieldData{
+				Raw: map[string]any{
+					keyPrvKey: encryptedPKCS8Key,
+				},
+			},
+			changed: false,
+			err:     errKeyNotPEMFormat,
 		},
 	}
 
