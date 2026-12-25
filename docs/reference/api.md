@@ -110,8 +110,8 @@ granted permissions with `detailed=true` (no token or key material is returned).
 
 The engine follows GitHub `Link` (`rel="next"`) pagination headers automatically and combines the
 pages into a single response for both default and detailed reads, making no extra GitHub API
-requests. The lookup also runs when you request a token using `org_name`, stopping after the first
-page that holds a match.
+requests. The first request asks for `per_page=100`. The lookup also runs when you request a token
+using `org_name`, stopping after the first page that holds a match.
 
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
