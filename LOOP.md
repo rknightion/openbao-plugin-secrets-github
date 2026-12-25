@@ -2,7 +2,7 @@
 tier: guarded
 gate: just check
 ci-required: ci-success
-ci-budget: 6m
+ci-budget: 10m
 grafana-stack: none
 tracker: github
 landing: pr
