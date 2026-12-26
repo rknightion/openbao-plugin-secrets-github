@@ -26,8 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       id-token: write # exchanged for a tailnet identity and an OpenBao token
     steps:
       # Replaces RELEASE_PLEASE_TOKEN, a fine-grained PAT scoped across EVERY
