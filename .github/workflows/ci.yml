@@ -42,6 +42,35 @@ jobs:
       # that isn't clean.
       - run: just setup
       - run: just check
+      - name: Publish coverage summary
+        run: |
+          set -euo pipefail
+          if [[ ! -s coverage.out ]]; then
+            echo "coverage.out is missing or empty" >&2
+            exit 1
+          fi
+          cover_out=$(go tool cover -func=coverage.out)
+          total=$(awk '/^total:/ { print $NF }' <<< "$cover_out")
+          if [[ -z "$total" ]]; then
+            echo "total coverage line not found in coverage output" >&2
+            exit 1
+          fi
+          {
+            printf '## Go Test Coverage\n\n'
+            printf "**Total coverage:** \`%s\`\n\n" "$total"
+            cat <<'EOF'
+          <details>
+          <summary>Per-function coverage</summary>
+
+          ```text
+          EOF
+            printf '%s\n' "$cover_out"
+            cat <<'EOF'
+          ```
+
+          </details>
+          EOF
+          } >> "$GITHUB_STEP_SUMMARY"
 
   integration:
     runs-on: ubuntu-latest
