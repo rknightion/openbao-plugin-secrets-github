@@ -87,6 +87,8 @@ unauthenticated). Only `GET` (`bao read`) is supported.
 |---|---|---|---|---|
 | `detailed` | bool | no | `false` | When `true`, returns installation metadata (`id`, `account_type`, `repository_selection`, `permissions`, `suspended_at`) for each login instead of installation IDs only. |
 
+For HTTP requests, pass `detailed` as a query parameter.
+
 Any other supplied field is rejected with HTTP 400 (`unknown field` / `unknown fields`).
 
 **Response:**
@@ -109,9 +111,9 @@ Anyone whose OpenBao policy allows reading `github/installations` can also read 
 granted permissions with `detailed=true` (no token or key material is returned).
 
 The engine follows GitHub `Link` (`rel="next"`) pagination headers automatically and combines the
-pages into a single response for both default and detailed reads, making no extra GitHub API
-requests. The first request asks for `per_page=100`. The lookup also runs when you request a token
-using `org_name`, stopping after the first page that holds a match.
+pages into a single response for both default and detailed reads. Detailed reads do not themselves
+require extra GitHub API requests. The first request asks for `per_page=100`. The lookup also runs
+when you request a token using `org_name`, stopping after the first page that holds a match.
 
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
@@ -123,6 +125,23 @@ configured API origin and within its base path.
 config from storage fails, or if GitHub's `GET /app/installations` API call fails, returns
 undecodable JSON, or returns a non-2xx status. For a non-2xx response, the error includes the HTTP
 status and a sanitised response body, limited to 16384 bytes and marked `[truncated]` if longer.
+
+## GitHub request retries
+
+The engine makes up to three attempts per GitHub request, including the initial attempt. This limit
+applies separately to each installation page and to token creation or revocation. Redirects can
+make additional HTTP requests.
+
+Installation reads and token revocations can retry transport errors and HTTP 5xx responses. Token
+creation does not retry those failures because GitHub may already have minted a token. All three
+operations can retry HTTP 429, or HTTP 403 with `X-RateLimit-Remaining: 0` or `Retry-After`.
+Token creation does not retry a rate limit received after a redirect.
+
+Retries use exponential backoff with jitter. A `Retry-After` delay takes precedence when longer
+than the backoff. For a rate limit without `Retry-After`, a retry requires
+`X-RateLimit-Remaining: 0` and a valid `X-RateLimit-Reset`. The engine does not retry when the
+specified wait is invalid or exceeds 10s, or when the wait would reach the request deadline.
+Installation pagination has a 30s overall limit, including retries.
 
 ## `POST /github/token`
 
