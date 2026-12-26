@@ -138,7 +138,7 @@ fresh token just as a write does, regardless of HTTP verb.
 | `org_name` | string | one of `installation_id`/`org_name` | Organisation name the App is installed into. Resolved to an installation ID via the paginated installations lookup (case-insensitive match, stopping at the first matching page). |
 | `repositories` | comma-separated string list | no | Repository names (short names, not `owner/repo`) to scope the token to, within the resolved installation. |
 | `repository_ids` | comma-separated int list | no | Repository IDs to scope the token to, within the resolved installation. |
-| `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to `read` or `write`. See [GitHub's permissions reference](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps). |
+| `permissions` | comma-separated `key=value` pairs | no | Permission names mapped to access levels. GitHub defines the allowed levels for each permission: for example, `contents` supports `read` and `write`, while `organization_custom_properties` also supports `admin`. See [GitHub's installation token request parameters](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app). |
 
 At least one of `installation_id` or `org_name` is required; omitting both returns an HTTP 400
 error response (`installation_id or org_name is a required parameter`). A negative
