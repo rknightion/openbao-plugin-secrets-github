@@ -1990,6 +1990,9 @@ func TestClient_FetchInstallations_Pagination(t *testing.T) {
 			}
 
 			closedBeforePage2 = bodies[0].closed.Load()
+			if len(bodies) > 1 {
+				assert.Check(t, bodies[len(bodies)-1].closed.Load(), "previous body still open on retry")
+			}
 			rc := &trackingReadCloser{Reader: strings.NewReader("server error")}
 			bodies = append(bodies, rc)
 
@@ -2009,7 +2012,8 @@ func TestClient_FetchInstallations_Pagination(t *testing.T) {
 		defer mu.Unlock()
 
 		assert.Assert(t, closedBeforePage2)
-		assert.Equal(t, len(bodies), 2)
+		// The first page succeeds; the second uses all three attempts.
+		assert.Equal(t, len(bodies), 4)
 		for _, b := range bodies {
 			assert.Assert(t, b.closed.Load())
 		}
