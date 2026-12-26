@@ -46,11 +46,10 @@ func (b *backend) pathInstallations() *framework.Path {
 				Description: descDetailed,
 				Required:    false,
 				Default:     false,
+				Query:       true,
 			},
 		},
 		Operations: map[logical.Operation]framework.OperationHandler{
-			// As per the issue request in https://git.io/JUhRk, allow Vault
-			// Reads (i.e. HTTP GET) to also write the GitHub installations.
 			logical.ReadOperation: &framework.PathOperation{
 				Callback: withFieldValidator(b.pathInstallationsRead),
 			},

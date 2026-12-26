@@ -38,22 +38,17 @@ Create and return a token using the GitHub secrets plugin.
 var pathTokenHelpDesc = fmt.Sprintf(`
 Create and return a token using the GitHub secrets plugin.
 
-NOTE: %q is an installation ID and %q is an organization name. You can
-provide either or both. If both, installation ID will take precedence because
-organization name results in an additional round trip to GitHub to discover the
-installation ID. Latency sensitive users should favour installation IDs.
+Provide %q or %q. If you provide both, the installation ID takes precedence.
+Use an installation ID to avoid a GitHub API lookup by organisation name.
 
-Optionally, the token can be constrained by the following parameters:
+To narrow the token's scope, you can supply:
 
-* %q is a slice of repository names.
-These must be the short names of repositories under the organization.
+* %q: a list of short repository names within the installation (not owner/repo).
+* %q: a list of repository IDs within the installation.
+* %q: a map of permission names to access levels (read, write or admin,
+  depending on the permission).
 
-* %q is a slice of repository IDs.
-The quickest way to find a repository ID: https://stackoverflow.com/a/47223479
-
-* %q is a map of permission names to their access type (read or write).
-
-Permission names taken from: https://developer.github.com/v3/apps/permissions
+GitHub App permissions: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps
 `, keyInstallationID, keyOrgName, keyRepos, keyRepoIDs, keyPerms)
 
 func (b *backend) pathToken() *framework.Path {
