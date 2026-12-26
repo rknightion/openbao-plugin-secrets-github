@@ -62,10 +62,7 @@ func generateTestRSAPrvKey(t *testing.T) string {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	assert.NilError(t, err)
 
-	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})))
+	return encodeTestPEM(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 }
 
 func generateTestPKCS8Key(t *testing.T, key any) string {
@@ -74,10 +71,60 @@ func generateTestPKCS8Key(t *testing.T, key any) string {
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	assert.NilError(t, err)
 
-	return strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "PRIVATE KEY",
-		Bytes: der,
-	})))
+	return encodeTestPEM(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func encodeTestPEM(block *pem.Block) string {
+	return strings.TrimSpace(string(pem.EncodeToMemory(block)))
+}
+
+type testPEMFixtures struct {
+	rsaPublicKey       *rsa.PublicKey
+	rsaPKCS8           string
+	ecdsaPKCS8         string
+	ed25519PKCS8       string
+	ecdsaSEC1          string
+	rsaPublicPEM       string
+	corruptPKCS8       string
+	corruptPKCS1       string
+	encryptedPKCS8     string
+	encryptedLegacyRSA string
+}
+
+func newTestPEMFixtures(t *testing.T) testPEMFixtures {
+	t.Helper()
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NilError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	assert.NilError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	assert.NilError(t, err)
+
+	ecSEC1DER, err := x509.MarshalECPrivateKey(ecKey)
+	assert.NilError(t, err)
+	pubDER, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	assert.NilError(t, err)
+
+	return testPEMFixtures{
+		rsaPublicKey:   &rsaKey.PublicKey,
+		rsaPKCS8:       generateTestPKCS8Key(t, rsaKey),
+		ecdsaPKCS8:     generateTestPKCS8Key(t, ecKey),
+		ed25519PKCS8:   generateTestPKCS8Key(t, edKey),
+		ecdsaSEC1:      encodeTestPEM(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecSEC1DER}),
+		rsaPublicPEM:   encodeTestPEM(&pem.Block{Type: "PUBLIC KEY", Bytes: pubDER}),
+		corruptPKCS8:   encodeTestPEM(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("corrupt-pkcs8-key-bytes")}),
+		corruptPKCS1:   encodeTestPEM(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("corrupt-pkcs1-key-bytes")}),
+		encryptedPKCS8: encodeTestPEM(&pem.Block{Type: "ENCRYPTED PRIVATE KEY", Bytes: []byte("encrypted-pkcs8-key-bytes")}),
+		encryptedLegacyRSA: encodeTestPEM(&pem.Block{
+			Type: "RSA PRIVATE KEY",
+			Headers: map[string]string{
+				"Proc-Type": "4,ENCRYPTED",
+				"DEK-Info":  "AES-128-CBC,0123456789ABCDEF0123456789ABCDEF",
+			},
+			Bytes: []byte("encrypted-legacy-rsa-bytes"),
+		}),
+	}
 }
 
 func TestParseBaseURLAllowsExplicitDevelopmentHTTP(t *testing.T) {
@@ -102,42 +149,7 @@ func TestConfig_Update(t *testing.T) {
 	t.Parallel()
 
 	secondPrvKey := generateTestRSAPrvKey(t)
-
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	assert.NilError(t, err)
-	rsaPKCS8Key := generateTestPKCS8Key(t, rsaKey)
-
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	assert.NilError(t, err)
-	ecPKCS8Key := generateTestPKCS8Key(t, ecKey)
-
-	ecPKCS1DER, err := x509.MarshalECPrivateKey(ecKey)
-	assert.NilError(t, err)
-	ecPrivateKeyPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "EC PRIVATE KEY",
-		Bytes: ecPKCS1DER,
-	})))
-
-	_, edKey, err := ed25519.GenerateKey(rand.Reader)
-	assert.NilError(t, err)
-	edPKCS8Key := generateTestPKCS8Key(t, edKey)
-
-	pubDER, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
-	assert.NilError(t, err)
-	pubKeyPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "PUBLIC KEY",
-		Bytes: pubDER,
-	})))
-
-	corruptPKCS8Key := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "PRIVATE KEY",
-		Bytes: []byte("corrupt-pkcs8-bytes"),
-	})))
-
-	encryptedPKCS8Key := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "ENCRYPTED PRIVATE KEY",
-		Bytes: []byte("encrypted-pkcs8-bytes"),
-	})))
+	keys := newTestPEMFixtures(t)
 
 	cases := []struct {
 		err     error
@@ -533,11 +545,11 @@ func TestConfig_Update(t *testing.T) {
 			name: "PrivateKeyPKCS8RSAVerbatim",
 			new:  &Config{},
 			exp: &Config{
-				PrvKey: rsaPKCS8Key,
+				PrvKey: keys.rsaPKCS8,
 			},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: rsaPKCS8Key,
+					keyPrvKey: keys.rsaPKCS8,
 				},
 			},
 			changed: true,
@@ -548,7 +560,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: ecPKCS8Key,
+					keyPrvKey: keys.ecdsaPKCS8,
 				},
 			},
 			changed: false,
@@ -560,7 +572,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: edPKCS8Key,
+					keyPrvKey: keys.ed25519PKCS8,
 				},
 			},
 			changed: false,
@@ -572,7 +584,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: corruptPKCS8Key,
+					keyPrvKey: keys.corruptPKCS8,
 				},
 			},
 			changed: false,
@@ -596,7 +608,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: rsaPKCS8Key + "\ntrailing-garbage",
+					keyPrvKey: keys.rsaPKCS8 + "\ntrailing-garbage",
 				},
 			},
 			changed: false,
@@ -608,7 +620,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: pubKeyPEM,
+					keyPrvKey: keys.rsaPublicPEM,
 				},
 			},
 			changed: false,
@@ -620,7 +632,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: ecPrivateKeyPEM,
+					keyPrvKey: keys.ecdsaSEC1,
 				},
 			},
 			changed: false,
@@ -632,7 +644,7 @@ func TestConfig_Update(t *testing.T) {
 			exp:  &Config{},
 			data: &framework.FieldData{
 				Raw: map[string]any{
-					keyPrvKey: encryptedPKCS8Key,
+					keyPrvKey: keys.encryptedPKCS8,
 				},
 			},
 			changed: false,
