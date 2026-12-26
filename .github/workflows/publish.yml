@@ -286,7 +286,14 @@ jobs:
 
       - name: Generate checksums
         run: |
-          cd dist && sha256sum openbao-plugin-secrets-github_* > checksums.txt
+          cp LICENSE NOTICE dist/
+          cd dist
+          sha256sum \
+            openbao-plugin-secrets-github_linux_amd64 \
+            openbao-plugin-secrets-github_linux_arm64 \
+            LICENSE \
+            NOTICE \
+            > checksums.txt
           cat checksums.txt
 
       - name: Verify published binaries match scanned SHA-256
@@ -426,12 +433,10 @@ jobs:
           subject-checksums: dist/checksums.txt
 
       - name: Verify pushed image matches checksums.txt
-        # The Containerfile just COPYs dist/..._linux_${arch} into the
-        # image -- it does not rebuild. So each pushed image's binary
-        # should be byte-identical to what's in dist/checksums.txt. Pull
-        # the just-pushed linux/amd64 and linux/arm64/v8 images, extract
-        # each binary, and compare its hash against the checksums.txt
-        # about to be uploaded.
+        # The Containerfile just COPYs dist/..._linux_${arch}, LICENSE, and
+        # NOTICE into the image -- it does not rebuild. Pull the just-pushed
+        # linux/amd64 and linux/arm64/v8 images, extract each file, and
+        # compare its hash against the checksums.txt about to be uploaded.
         env:
           IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github:${{ needs.resolve.outputs.tag }}
         run: |
@@ -450,34 +455,41 @@ jobs:
             platform="${entry%%:*}"
             arch="${entry#*:}"
             binary="openbao-plugin-secrets-github_linux_${arch}"
-            dest="${scratch}/image-binary-${arch}"
+            dest_dir="${scratch}/${arch}"
+            mkdir -p "$dest_dir"
 
             docker pull --platform "$platform" "$IMAGE"
             cid=$(docker create --platform "$platform" "$IMAGE")
-            docker cp "$cid:/openbao-plugin-secrets-github" "$dest"
+            docker cp "$cid:/openbao-plugin-secrets-github" "${dest_dir}/openbao-plugin-secrets-github"
+            docker cp "$cid:/LICENSE" "${dest_dir}/LICENSE"
+            docker cp "$cid:/NOTICE" "${dest_dir}/NOTICE"
             docker rm "$cid" >/dev/null
             cid=""
 
-            actual=$(sha256sum "$dest" | awk '{print $1}')
-            matches=$(grep -E "^[^[:space:]]+[[:space:]]+${binary}$" dist/checksums.txt || true)
-            if [ -z "$matches" ]; then
-              echo "::error::no ${binary} line found in dist/checksums.txt for ${arch}"
-              exit 1
-            fi
-            line_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
-            if [ "$line_count" -ne 1 ]; then
-              echo "::error::expected exactly one ${binary} line in dist/checksums.txt for ${arch}, found ${line_count}"
-              exit 1
-            fi
-            expected=$(printf '%s\n' "$matches" | awk '{print $1}')
-            if [ "$actual" != "$expected" ]; then
-              echo "::error::pushed image ${arch} binary sha256 ($actual) does not match checksums.txt ($expected)"
-              exit 1
-            fi
-            echo "verified: image ${arch} binary matches checksums.txt ($actual)"
+            for item in "openbao-plugin-secrets-github:${binary}" "LICENSE:LICENSE" "NOTICE:NOTICE"; do
+              image_name="${item%%:*}"
+              checksum_name="${item#*:}"
+              actual=$(sha256sum "${dest_dir}/${image_name}" | awk '{print $1}')
+              matches=$(grep -E "^[^[:space:]]+[[:space:]]+${checksum_name}$" dist/checksums.txt || true)
+              if [ -z "$matches" ]; then
+                echo "::error::no ${checksum_name} line found in dist/checksums.txt for ${arch}"
+                exit 1
+              fi
+              line_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
+              if [ "$line_count" -ne 1 ]; then
+                echo "::error::expected exactly one ${checksum_name} line in dist/checksums.txt for ${arch}, found ${line_count}"
+                exit 1
+              fi
+              expected=$(printf '%s\n' "$matches" | awk '{print $1}')
+              if [ "$actual" != "$expected" ]; then
+                echo "::error::pushed image ${arch} ${image_name} sha256 ($actual) does not match checksums.txt ($expected)"
+                exit 1
+              fi
+              echo "verified: image ${arch} ${image_name} matches checksums.txt ($actual)"
+            done
           done
 
-      - name: Attach binaries and checksums to the release
+      - name: Attach binaries, licence files and checksums to the release
         # softprops/action-gh-release re-PATCHes the whole release object
         # (tag_name/target_commitish/name/body/draft/...) to attach assets,
         # and that specific call gets "Resource not accessible by
@@ -507,5 +519,7 @@ jobs:
             dist/openbao-plugin-secrets-github_linux_amd64 \
             dist/openbao-plugin-secrets-github_linux_arm64 \
             dist/checksums.txt \
+            dist/LICENSE \
+            dist/NOTICE \
             --repo "${{ github.repository }}" \
             --clobber

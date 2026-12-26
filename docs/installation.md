@@ -34,8 +34,9 @@ release tag):
 docker pull ghcr.io/rknightion/openbao-plugin-secrets-github:vX.Y.Z
 ```
 
-The image contains nothing but the statically linked binary at `/openbao-plugin-secrets-github` —
-no shell, no package manager. Pull the binary back out if you need it standalone:
+The image contains only the statically linked binary at `/openbao-plugin-secrets-github` plus
+`/LICENSE` and `/NOTICE` - no shell, no package manager. Pull the binary back out if you need it
+standalone:
 
 ```sh
 docker create --platform linux/amd64 --name extract ghcr.io/rknightion/openbao-plugin-secrets-github:vX.Y.Z
