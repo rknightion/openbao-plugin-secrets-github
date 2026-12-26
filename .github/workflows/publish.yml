@@ -339,8 +339,123 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check existing release and image artifacts
+        id: guard
+        # Stop before overwriting an already-published GHCR image tag or GitHub
+        # Release asset. Partial failures (for example, the GHCR tag succeeded
+        # before asset upload failed, or some release assets exist without the
+        # GHCR tag) recover only the missing artifacts after verifying any
+        # already-present release assets match this build byte-for-byte.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/publish-guard.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+
+          expected_assets=(
+            openbao-plugin-secrets-github_linux_amd64
+            openbao-plugin-secrets-github_linux_arm64
+            checksums.txt
+            LICENSE
+            NOTICE
+          )
+
+          if ! gh release view "$RELEASE_TAG" --repo "$REPO" --json isDraft,assets >"$work/release.json" 2>"$work/release.err"; then
+            release_err="$(cat "$work/release.err")"
+            echo "::error::unable to inspect GitHub release ${RELEASE_TAG} in ${REPO}: ${release_err}" >&2
+            exit 1
+          fi
+
+          python3 - "$work/release.json" "$work/state.env" "${expected_assets[@]}" <<'PY'
+          import json, sys
+
+          release_path, out_path, *expected = sys.argv[1:]
+          with open(release_path, encoding="utf-8") as fh:
+              data = json.load(fh)
+          if not isinstance(data, dict) or not isinstance(data.get("isDraft"), bool) or not isinstance(data.get("assets"), list):
+              sys.exit("unexpected gh release view JSON payload")
+
+          existing = {
+              asset["name"]
+              for asset in data["assets"]
+              if isinstance(asset, dict) and isinstance(asset.get("name"), str)
+          }
+          present = [name for name in expected if name in existing]
+          missing = [name for name in expected if name not in existing]
+          is_draft = "true" if data["isDraft"] else "false"
+          with open(out_path, "w", encoding="utf-8") as out:
+              out.write(f"is_draft={is_draft}\n")
+              out.write(f"present_csv={','.join(present)}\n")
+              out.write(f"missing_csv={','.join(missing)}\n")
+          PY
+
+          is_draft=""
+          present_csv=""
+          missing_csv=""
+          while IFS='=' read -r key value; do
+            case "$key" in
+              is_draft) is_draft="$value" ;;
+              present_csv) present_csv="$value" ;;
+              missing_csv) missing_csv="$value" ;;
+            esac
+          done < "$work/state.env"
+
+          if docker buildx imagetools inspect --raw "${IMAGE}:${RELEASE_TAG}" >/dev/null 2>"$work/inspect.err"; then
+            image_exists=true
+          else
+            inspect_err="$(cat "$work/inspect.err")"
+            if grep -Eiq '(^|[^a-z])(not found|manifest unknown|manifest_unknown|name unknown|name_unknown)([^a-z]|$)' <<< "$inspect_err"; then
+              image_exists=false
+            else
+              echo "::error::unable to check whether GHCR image tag ${IMAGE}:${RELEASE_TAG} exists: ${inspect_err}" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$image_exists" = "true" ] && [ -z "$missing_csv" ]; then
+            echo "::error::refusing to overwrite already-published artifacts for ${RELEASE_TAG}: GHCR tag ${IMAGE}:${RELEASE_TAG} and all expected release assets already exist (draft=${is_draft})" >&2
+            exit 1
+          fi
+
+          if [ -n "$present_csv" ]; then
+            IFS=',' read -r -a present_assets <<< "$present_csv"
+            for name in "${present_assets[@]}"; do
+              gh release download "$RELEASE_TAG" \
+                --repo "$REPO" \
+                --pattern "$name" \
+                --output "$work/existing-${name}"
+              if ! cmp -s "$work/existing-${name}" "dist/${name}"; then
+                echo "::error::existing release asset ${name} on ${RELEASE_TAG} does not match newly built dist/${name} -- refusing to mix mismatched artifacts" >&2
+                exit 1
+              fi
+            done
+          fi
+
+          publish_image=true
+          if [ "$image_exists" = "true" ]; then
+            publish_image=false
+            echo "GHCR tag ${IMAGE}:${RELEASE_TAG} already exists; skipping image push/re-tag and recovering missing release assets (${missing_csv})"
+          fi
+
+          upload_assets=true
+          if [ -z "$missing_csv" ]; then
+            upload_assets=false
+            echo "All expected release assets for ${RELEASE_TAG} already exist; skipping release upload and recovering missing GHCR image tag"
+          fi
+
+          {
+            echo "publish_image=${publish_image}"
+            echo "upload_assets=${upload_assets}"
+            echo "missing_assets=${missing_csv}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and push image
         id: push
+        if: steps.guard.outputs.publish_image == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -352,6 +467,7 @@ jobs:
 
       - name: Tag the image index with the arm64 variant
         id: index
+        if: steps.guard.outputs.publish_image == 'true'
         # buildx drops the v8 variant of linux/arm64 (platform normalisation
         # removes it, so naming linux/arm64/v8 changes nothing), but OpenBao's
         # OCI downloader asks for linux/arm64/v8 and rejects an index entry with no
@@ -402,41 +518,12 @@ jobs:
           # --raw prints the manifest bytes unchanged, so their sha256 is the index digest.
           echo "digest=sha256:$(sha256sum "$work/tagged.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
-      # Attestations are separate artifacts: they add no input to the build and
-      # leave the binaries and the image layers byte-identical.
-      # The attestation records the commit the workflow ran at, not the one checked
-      # out. They differ when a tag is published after main moved on, and a wrong
-      # source commit is worse than no provenance, so skip it in that case.
-      - name: Check provenance would name the built commit
-        id: provenance
-        run: |
-          built="$(git rev-parse HEAD)"
-          if [ "$built" = "$GITHUB_SHA" ]; then
-            echo "attest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Skipping build provenance: the workflow ran at $GITHUB_SHA but built $built."
-            echo "attest=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Attest image build provenance
-        if: steps.provenance.outputs.attest == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-name: ghcr.io/rknightion/openbao-plugin-secrets-github
-          subject-digest: ${{ steps.index.outputs.digest }}
-          push-to-registry: true
-
-      - name: Attest binary build provenance
-        if: steps.provenance.outputs.attest == 'true'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-checksums: dist/checksums.txt
-
       - name: Verify pushed image matches checksums.txt
         # The Containerfile just COPYs dist/..._linux_${arch}, LICENSE, and
-        # NOTICE into the image -- it does not rebuild. Pull the just-pushed
-        # linux/amd64 and linux/arm64/v8 images, extract each file, and
-        # compare its hash against the checksums.txt about to be uploaded.
+        # NOTICE into the image -- it does not rebuild. Pull the linux/amd64
+        # and linux/arm64/v8 images (freshly pushed, or already published
+        # during partial recovery), extract each file, and compare its hash
+        # against the checksums.txt about to be attested and uploaded.
         env:
           IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github:${{ needs.resolve.outputs.tag }}
         run: |
@@ -489,7 +576,38 @@ jobs:
             done
           done
 
+      # Attestations are separate artifacts: they add no input to the build and
+      # leave the binaries and the image layers byte-identical.
+      # The attestation records the commit the workflow ran at, not the one checked
+      # out. They differ when a tag is published after main moved on, and a wrong
+      # source commit is worse than no provenance, so skip it in that case.
+      - name: Check provenance would name the built commit
+        id: provenance
+        run: |
+          built="$(git rev-parse HEAD)"
+          if [ "$built" = "$GITHUB_SHA" ]; then
+            echo "attest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Skipping build provenance: the workflow ran at $GITHUB_SHA but built $built."
+            echo "attest=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Attest image build provenance
+        if: steps.guard.outputs.publish_image == 'true' && steps.provenance.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/rknightion/openbao-plugin-secrets-github
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest binary build provenance
+        if: steps.guard.outputs.upload_assets == 'true' && steps.provenance.outputs.attest == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
       - name: Attach binaries, licence files and checksums to the release
+        if: steps.guard.outputs.upload_assets == 'true'
         # softprops/action-gh-release re-PATCHes the whole release object
         # (tag_name/target_commitish/name/body/draft/...) to attach assets,
         # and that specific call gets "Resource not accessible by
@@ -507,19 +625,34 @@ jobs:
         # endpoint. This job already grants `contents: write`, which is what
         # the asset upload endpoint requires, while RELEASE_PLEASE_TOKEN is a
         # PAT scoped across every rknightion repo and widens blast radius on a
-        # leak for no gain here. If this step ever does fail, it is cosmetic
-        # rather than release-breaking: the image is pushed and hash-verified
-        # by the step above, and camden pins the sha256 of the image layer,
-        # not of these release assets.
+        # leak for no gain here. Never pass --clobber: existing release assets
+        # are immutable once uploaded, and partial recoveries attach only the
+        # assets still missing.
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          MISSING_ASSETS: ${{ steps.guard.outputs.missing_assets }}
         run: |
+          set -euo pipefail
+          expected_assets=(
+            dist/openbao-plugin-secrets-github_linux_amd64
+            dist/openbao-plugin-secrets-github_linux_arm64
+            dist/checksums.txt
+            dist/LICENSE
+            dist/NOTICE
+          )
+          upload_assets=()
+          for asset in "${expected_assets[@]}"; do
+            name="$(basename "$asset")"
+            case ",${MISSING_ASSETS}," in
+              *",${name},"*) upload_assets+=("$asset") ;;
+            esac
+          done
+          if [ "${#upload_assets[@]}" -eq 0 ]; then
+            echo "::error::upload step ran with no missing assets to upload" >&2
+            exit 1
+          fi
           gh release upload "$RELEASE_TAG" \
-            dist/openbao-plugin-secrets-github_linux_amd64 \
-            dist/openbao-plugin-secrets-github_linux_arm64 \
-            dist/checksums.txt \
-            dist/LICENSE \
-            dist/NOTICE \
-            --repo "${{ github.repository }}" \
-            --clobber
+            "${upload_assets[@]}" \
+            --repo "$REPO"
