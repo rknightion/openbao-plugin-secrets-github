@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -255,80 +256,14 @@ func TestBackend_Client(t *testing.T) {
 
 		b, storage := testBackend(t)
 
-		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
-			AppID:   testAppID1,
-			PrvKey:  testPrvKeyValid,
-			BaseURL: testBaseURLValid,
+		stressBackendClient(t, ctx, b, storage, clientStressOptions{
+			iterations: 500,
+			appIDs:     []int{testAppID1},
+		}, func(_ int) error {
+			b.Invalidate(ctx, pathPatternConfig)
+			runtime.Gosched()
+			return nil
 		})
-		assert.NilError(t, err)
-		assert.Assert(t, entry != nil)
-		assert.NilError(t, storage.Put(ctx, entry))
-
-		// Invalidate the client continuously while callers acquire it.
-		// Client must never return a nil client or closer alongside a nil error.
-		var (
-			clients    sync.WaitGroup
-			nils       atomic.Int64
-			nilClosers atomic.Int64
-			stop       = make(chan struct{})
-			stopped    = make(chan struct{})
-		)
-
-		go func() {
-			defer close(stopped)
-
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-					b.Invalidate(ctx, pathPatternConfig)
-					runtime.Gosched()
-				}
-			}
-		}()
-
-		for range 8 {
-			clients.Add(1)
-
-			go func() {
-				defer clients.Done()
-
-				for range 500 {
-					client, closer, err := b.Client(ctx, storage)
-					if err != nil {
-						t.Error(err)
-
-						return
-					}
-
-					if client == nil {
-						nils.Add(1)
-					} else if client.AppID != testAppID1 {
-						t.Errorf("unexpected app_id: got %d, want %d", client.AppID, testAppID1)
-
-						if closer != nil {
-							closer()
-						}
-
-						return
-					}
-
-					if closer == nil {
-						nilClosers.Add(1)
-					} else {
-						closer()
-					}
-				}
-			}()
-		}
-
-		clients.Wait()
-		close(stop)
-		<-stopped
-
-		assert.Equal(t, nils.Load(), int64(0))
-		assert.Equal(t, nilClosers.Load(), int64(0))
 	})
 
 	t.Run("ConcurrentCleanAndInvalidate", func(t *testing.T) {
@@ -339,220 +274,55 @@ func TestBackend_Client(t *testing.T) {
 		b, storage := testBackend(t)
 		assert.Assert(t, b.Clean != nil)
 
-		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
-			AppID:   testAppID1,
-			PrvKey:  testPrvKeyValid,
-			BaseURL: testBaseURLValid,
-		})
-		assert.NilError(t, err)
-		assert.Assert(t, entry != nil)
-		assert.NilError(t, storage.Put(ctx, entry))
-
-		var (
-			clients    sync.WaitGroup
-			nils       atomic.Int64
-			nilClosers atomic.Int64
-			stop       = make(chan struct{})
-			stopped    = make(chan struct{})
-		)
-
-		go func() {
-			defer close(stopped)
-
-			for i := 0; ; i++ {
-				select {
-				case <-stop:
-					return
-				default:
-					if i%2 == 0 {
-						b.Cleanup(ctx)
-					} else {
-						b.Invalidate(ctx, pathPatternConfig)
-					}
-
-					runtime.Gosched()
-				}
+		stressBackendClient(t, ctx, b, storage, clientStressOptions{
+			iterations: 500,
+			appIDs:     []int{testAppID1},
+		}, func(i int) error {
+			if i%2 == 0 {
+				b.Cleanup(ctx)
+			} else {
+				b.Invalidate(ctx, pathPatternConfig)
 			}
-		}()
-
-		for range 8 {
-			clients.Add(1)
-
-			go func() {
-				defer clients.Done()
-
-				for range 500 {
-					client, closer, clientErr := b.Client(ctx, storage)
-					if clientErr != nil {
-						t.Error(clientErr)
-
-						return
-					}
-
-					if client == nil {
-						nils.Add(1)
-					} else if client.AppID != testAppID1 {
-						t.Errorf("unexpected app_id: got %d, want %d", client.AppID, testAppID1)
-
-						if closer != nil {
-							closer()
-						}
-
-						return
-					}
-
-					if closer == nil {
-						nilClosers.Add(1)
-					} else {
-						closer()
-					}
-				}
-			}()
-		}
-
-		clients.Wait()
-		close(stop)
-		<-stopped
-
-		assert.Equal(t, nils.Load(), int64(0))
-		assert.Equal(t, nilClosers.Load(), int64(0))
+			runtime.Gosched()
+			return nil
+		})
 	})
 
 	t.Run("ConcurrentConfigUpdate", func(t *testing.T) {
 		t.Parallel()
 
 		ctx := context.Background()
-
 		b, storage := testBackend(t)
 
-		entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
-			AppID:   testAppID1,
-			PrvKey:  testPrvKeyValid,
-			BaseURL: testBaseURLValid,
-		})
-		assert.NilError(t, err)
-		assert.Assert(t, entry != nil)
-		assert.NilError(t, storage.Put(ctx, entry))
-
 		// Exercise real config writes and deletes concurrently with Client().
-		// Every call must return either a non-nil client with a closer or a
-		// clean client-creation error when config has been deleted.
-		var (
-			clients    sync.WaitGroup
-			nils       atomic.Int64
-			nilClosers atomic.Int64
-			stop       = make(chan struct{})
-			stopped    = make(chan struct{})
-		)
-
-		go func() {
-			defer close(stopped)
-
-			for i := 0; ; i++ {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-
-				var req *logical.Request
-				switch i % 3 {
-				case 0:
-					req = &logical.Request{
-						Storage:   storage,
-						Operation: logical.UpdateOperation,
-						Path:      pathPatternConfig,
-						Data: map[string]any{
-							keyAppID:   testAppID1,
-							keyPrvKey:  testPrvKeyValid,
-							keyBaseURL: testBaseURLValid,
-						},
-					}
-				case 1:
-					req = &logical.Request{
-						Storage:   storage,
-						Operation: logical.UpdateOperation,
-						Path:      pathPatternConfig,
-						Data: map[string]any{
-							keyAppID:   testAppID2,
-							keyPrvKey:  testPrvKeyValid,
-							keyBaseURL: testBaseURLValid,
-						},
-					}
-				case 2:
-					req = &logical.Request{
-						Storage:   storage,
-						Operation: logical.DeleteOperation,
-						Path:      pathPatternConfig,
-					}
-				}
-
-				resp, reqErr := b.HandleRequest(ctx, req)
-				if reqErr != nil {
-					t.Errorf("unexpected config request error: %v", reqErr)
-
-					return
-				}
-
-				if resp != nil && resp.IsError() {
-					t.Errorf("unexpected config error response: %v", resp.Error())
-
-					return
+		stressBackendClient(t, ctx, b, storage, clientStressOptions{
+			iterations:       250,
+			appIDs:           []int{testAppID1, testAppID2},
+			allowCreateError: true, // Client creation may fail after the config is deleted.
+		}, func(i int) error {
+			req := &logical.Request{
+				Storage:   storage,
+				Operation: logical.DeleteOperation,
+				Path:      pathPatternConfig,
+			}
+			if step := i % 3; step < 2 {
+				req.Operation = logical.UpdateOperation
+				req.Data = map[string]any{
+					keyAppID:   []int{testAppID1, testAppID2}[step],
+					keyPrvKey:  testPrvKeyValid,
+					keyBaseURL: testBaseURLValid,
 				}
 			}
-		}()
 
-		for range 8 {
-			clients.Add(1)
-
-			go func() {
-				defer clients.Done()
-
-				for range 250 {
-					client, closer, err := b.Client(ctx, storage)
-					if err != nil {
-						if !strings.Contains(err.Error(), errClientCreate.Error()) {
-							t.Errorf("unexpected error: %v", err)
-
-							return
-						}
-
-						if client != nil || closer != nil {
-							t.Errorf("expected nil client and closer on error, got client=%v closer=%v", client != nil, closer != nil)
-
-							return
-						}
-
-						continue
-					}
-
-					if client == nil {
-						nils.Add(1)
-					} else if client.AppID != testAppID1 && client.AppID != testAppID2 {
-						t.Errorf("unexpected app_id: got %d, want %d or %d", client.AppID, testAppID1, testAppID2)
-
-						if closer != nil {
-							closer()
-						}
-
-						return
-					}
-
-					if closer == nil {
-						nilClosers.Add(1)
-					} else {
-						closer()
-					}
-				}
-			}()
-		}
-
-		clients.Wait()
-		close(stop)
-		<-stopped
-
-		assert.Equal(t, nils.Load(), int64(0))
-		assert.Equal(t, nilClosers.Load(), int64(0))
+			resp, err := b.HandleRequest(ctx, req)
+			if err != nil {
+				return fmt.Errorf("unexpected config request error: %w", err)
+			}
+			if resp != nil && resp.IsError() {
+				return fmt.Errorf("unexpected config error response: %w", resp.Error())
+			}
+			return nil
+		})
 	})
 
 	t.Run("NoStaleClientAfterInvalidate", func(t *testing.T) {
@@ -717,6 +487,86 @@ func TestBackend_Client(t *testing.T) {
 	})
 }
 
+type clientStressOptions struct {
+	iterations       int
+	appIDs           []int
+	allowCreateError bool
+}
+
+func stressBackendClient(t *testing.T, ctx context.Context, b *backend, storage logical.Storage, opts clientStressOptions, mutate func(int) error) {
+	t.Helper()
+
+	entry, err := logical.StorageEntryJSON(pathPatternConfig, &Config{
+		AppID:   testAppID1,
+		PrvKey:  testPrvKeyValid,
+		BaseURL: testBaseURLValid,
+	})
+	assert.NilError(t, err)
+	assert.Assert(t, entry != nil)
+	assert.NilError(t, storage.Put(ctx, entry))
+
+	var clients sync.WaitGroup
+	var nils, nilClosers atomic.Int64
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err := mutate(i); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+
+	for range 8 {
+		clients.Go(func() {
+			for range opts.iterations {
+				client, closer, err := b.Client(ctx, storage)
+				if err != nil {
+					if !opts.allowCreateError || !strings.Contains(err.Error(), errClientCreate.Error()) {
+						t.Errorf("unexpected client error: %v", err)
+						return
+					}
+					if client != nil || closer != nil {
+						t.Errorf("expected nil client and closer on error, got client=%v closer=%v", client != nil, closer != nil)
+						return
+					}
+					continue
+				}
+
+				if client == nil {
+					nils.Add(1)
+				}
+				wrongID := client != nil && !slices.Contains(opts.appIDs, client.AppID)
+				if wrongID {
+					t.Errorf("unexpected app_id: got %d, want one of %v", client.AppID, opts.appIDs)
+				}
+				if closer == nil {
+					nilClosers.Add(1)
+				} else {
+					closer()
+				}
+				if wrongID {
+					return
+				}
+			}
+		})
+	}
+
+	clients.Wait()
+	close(stop)
+	<-stopped
+
+	assert.Equal(t, nils.Load(), int64(0))
+	assert.Equal(t, nilClosers.Load(), int64(0))
+}
+
 func assertCleanupReturns(t *testing.T, b *backend) {
 	t.Helper()
 
@@ -745,6 +595,66 @@ func (h *hookStorage) Get(ctx context.Context, key string) (*logical.StorageEntr
 	}
 
 	return entry, err
+}
+
+// assertSerialMutations pauses the first request after it reads the stored value.
+// The second request must not finish until the first is released.
+func assertSerialMutations(t *testing.T, b *backend, storage logical.Storage, key string, first, second *logical.Request) {
+	t.Helper()
+
+	ctx := t.Context()
+	var firstRead atomic.Bool
+	firstReadDone := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	wrapped := &hookStorage{
+		Storage: storage,
+		onGet: func(_ context.Context, gotKey string) {
+			if gotKey == key && firstRead.CompareAndSwap(false, true) {
+				close(firstReadDone)
+				<-releaseFirst
+			}
+		},
+	}
+
+	firstDone := make(chan error, 1)
+	first.Storage = wrapped
+	go func() {
+		_, err := b.HandleRequest(ctx, first)
+		firstDone <- err
+	}()
+
+	select {
+	case <-firstReadDone:
+	case err := <-firstDone:
+		t.Fatalf("first request returned before reaching the storage barrier: %v", err)
+	}
+
+	secondStarted := make(chan struct{})
+	secondDone := make(chan error, 1)
+	second.Storage = wrapped
+	go func() {
+		close(secondStarted)
+		_, err := b.HandleRequest(ctx, second)
+		secondDone <- err
+	}()
+	<-secondStarted
+
+	var secondErr error
+	var secondFinishedEarly bool
+	select {
+	case secondErr = <-secondDone:
+		secondFinishedEarly = true
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(releaseFirst)
+
+	firstErr := <-firstDone
+	if !secondFinishedEarly {
+		secondErr = <-secondDone
+	}
+	assert.Assert(t, !secondFinishedEarly, "second request finished before the first was released")
+	assert.NilError(t, firstErr)
+	assert.NilError(t, secondErr)
 }
 
 type emptyConstraintCase struct {

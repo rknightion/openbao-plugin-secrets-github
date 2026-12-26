@@ -5,9 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"gotest.tools/v3/assert"
@@ -693,66 +691,21 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
-		var getCalls atomic.Int32
-		firstReadDone := make(chan struct{})
-		releaseFirst := make(chan struct{})
-
-		wrapped := &hookStorage{
-			Storage: storage,
-			onGet: func(_ context.Context, _ string) {
-				if getCalls.Add(1) == 1 {
-					close(firstReadDone)
-					<-releaseFirst
-				}
+		assertSerialMutations(t, b, storage, "permissionset/foo", &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+				keyRepos:          []string{testRepo2},
 			},
-		}
-
-		firstErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      "permissionset/foo",
-				Data: map[string]any{
-					keyInstallationID: testInsID1,
-					keyRepos:          []string{testRepo2},
-				},
-			})
-			firstErrCh <- reqErr
-		}()
-
-		<-firstReadDone
-
-		secondErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      "permissionset/foo",
-				Data: map[string]any{
-					keyInstallationID: testInsID1,
-					keyPerms:          map[string]string{"issues": "write"},
-				},
-			})
-			secondErrCh <- reqErr
-		}()
-
-		var secondErr error
-		var secondFinishedEarly bool
-		select {
-		case secondErr = <-secondErrCh:
-			secondFinishedEarly = true
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-
-		assert.NilError(t, <-firstErrCh)
-		if !secondFinishedEarly {
-			secondErr = <-secondErrCh
-		}
-		assert.NilError(t, secondErr)
-		assert.Assert(t, !secondFinishedEarly)
+		}, &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+				keyPerms:          map[string]string{"issues": "write"},
+			},
+		})
 
 		resp, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
@@ -782,62 +735,17 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
-		var getCalls atomic.Int32
-		firstReadDone := make(chan struct{})
-		releaseFirst := make(chan struct{})
-
-		wrapped := &hookStorage{
-			Storage: storage,
-			onGet: func(_ context.Context, _ string) {
-				if getCalls.Add(1) == 1 {
-					close(firstReadDone)
-					<-releaseFirst
-				}
+		assertSerialMutations(t, b, storage, "permissionset/foo", &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      "permissionset/foo",
+			Data: map[string]any{
+				keyInstallationID: testInsID1,
+				keyRepos:          []string{testRepo2},
 			},
-		}
-
-		updateErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      "permissionset/foo",
-				Data: map[string]any{
-					keyInstallationID: testInsID1,
-					keyRepos:          []string{testRepo2},
-				},
-			})
-			updateErrCh <- reqErr
-		}()
-
-		<-firstReadDone
-
-		deleteErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(context.Background(), &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.DeleteOperation,
-				Path:      "permissionset/foo",
-			})
-			deleteErrCh <- reqErr
-		}()
-
-		var deleteErr error
-		var deleteFinishedEarly bool
-		select {
-		case deleteErr = <-deleteErrCh:
-			deleteFinishedEarly = true
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-
-		assert.NilError(t, <-updateErrCh)
-		if !deleteFinishedEarly {
-			deleteErr = <-deleteErrCh
-		}
-		assert.NilError(t, deleteErr)
-		assert.Assert(t, !deleteFinishedEarly, "second request finished before the first was released")
+		}, &logical.Request{
+			Operation: logical.DeleteOperation,
+			Path:      "permissionset/foo",
+		})
 
 		resp, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,

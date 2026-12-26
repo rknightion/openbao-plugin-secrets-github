@@ -3,16 +3,10 @@ package github
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -21,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/openbao/openbao/sdk/v2/plugin/pb"
@@ -1271,66 +1264,19 @@ func TestBackend_PathConfigConcurrentMutations(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
-		var getCalls atomic.Int32
-		firstReadDone := make(chan struct{})
-		releaseFirst := make(chan struct{})
-
-		wrapped := &hookStorage{
-			Storage: storage,
-			onGet: func(_ context.Context, key string) {
-				if key == pathPatternConfig && getCalls.Add(1) == 1 {
-					close(firstReadDone)
-					<-releaseFirst
-				}
+		assertSerialMutations(t, b, storage, pathPatternConfig, &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID: testAppID2,
 			},
-		}
-
-		firstErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(ctx, &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      pathPatternConfig,
-				Data: map[string]any{
-					keyAppID: testAppID2,
-				},
-			})
-			firstErrCh <- reqErr
-		}()
-
-		<-firstReadDone
-
-		secondErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(ctx, &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      pathPatternConfig,
-				Data: map[string]any{
-					keyExcludeRepositoryMetadata: true,
-				},
-			})
-			secondErrCh <- reqErr
-		}()
-
-		var (
-			secondErr           error
-			secondFinishedEarly bool
-		)
-		select {
-		case secondErr = <-secondErrCh:
-			secondFinishedEarly = true
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-
-		assert.NilError(t, <-firstErrCh)
-		if !secondFinishedEarly {
-			secondErr = <-secondErrCh
-		}
-		assert.NilError(t, secondErr)
-		assert.Assert(t, !secondFinishedEarly)
+		}, &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyExcludeRepositoryMetadata: true,
+			},
+		})
 
 		stored, err := b.Config(ctx, storage)
 		assert.NilError(t, err)
@@ -1360,63 +1306,16 @@ func TestBackend_PathConfigConcurrentMutations(t *testing.T) {
 		})
 		assert.NilError(t, err)
 
-		var getCalls atomic.Int32
-		firstReadDone := make(chan struct{})
-		releaseFirst := make(chan struct{})
-
-		wrapped := &hookStorage{
-			Storage: storage,
-			onGet: func(_ context.Context, key string) {
-				if key == pathPatternConfig && getCalls.Add(1) == 1 {
-					close(firstReadDone)
-					<-releaseFirst
-				}
+		assertSerialMutations(t, b, storage, pathPatternConfig, &logical.Request{
+			Operation: logical.UpdateOperation,
+			Path:      pathPatternConfig,
+			Data: map[string]any{
+				keyAppID: testAppID2,
 			},
-		}
-
-		updateErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(ctx, &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.UpdateOperation,
-				Path:      pathPatternConfig,
-				Data: map[string]any{
-					keyAppID: testAppID2,
-				},
-			})
-			updateErrCh <- reqErr
-		}()
-
-		<-firstReadDone
-
-		deleteErrCh := make(chan error, 1)
-		go func() {
-			_, reqErr := b.HandleRequest(ctx, &logical.Request{
-				Storage:   wrapped,
-				Operation: logical.DeleteOperation,
-				Path:      pathPatternConfig,
-			})
-			deleteErrCh <- reqErr
-		}()
-
-		var (
-			deleteErr           error
-			deleteFinishedEarly bool
-		)
-		select {
-		case deleteErr = <-deleteErrCh:
-			deleteFinishedEarly = true
-		case <-time.After(100 * time.Millisecond):
-		}
-
-		close(releaseFirst)
-
-		assert.NilError(t, <-updateErrCh)
-		if !deleteFinishedEarly {
-			deleteErr = <-deleteErrCh
-		}
-		assert.NilError(t, deleteErr)
-		assert.Assert(t, !deleteFinishedEarly)
+		}, &logical.Request{
+			Operation: logical.DeleteOperation,
+			Path:      pathPatternConfig,
+		})
 
 		stored, err := b.Config(ctx, storage)
 		assert.NilError(t, err)
@@ -1493,15 +1392,7 @@ func TestBackend_PathConfigConcurrentMutations(t *testing.T) {
 func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
 	t.Parallel()
 
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	assert.NilError(t, err)
-
-	rsaPKCS8DER, err := x509.MarshalPKCS8PrivateKey(rsaKey)
-	assert.NilError(t, err)
-	rsaPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-		Type:  "PRIVATE KEY",
-		Bytes: rsaPKCS8DER,
-	})))
+	keys := newTestPEMFixtures(t)
 
 	t.Run("ValidPKCS8MintsToken", func(t *testing.T) {
 		t.Parallel()
@@ -1523,7 +1414,7 @@ func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
 				assert.NilError(t, sigErr)
 
 				digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-				assert.NilError(t, rsa.VerifyPKCS1v15(&rsaKey.PublicKey, crypto.SHA256, digest[:], sig))
+				assert.NilError(t, rsa.VerifyPKCS1v15(keys.rsaPublicKey, crypto.SHA256, digest[:], sig))
 				verifiedJWT.Store(true)
 
 				body, marshalErr := json.Marshal(map[string]any{
@@ -1547,7 +1438,7 @@ func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
 			Path:      pathPatternConfig,
 			Data: map[string]any{
 				keyAppID:   testAppID1,
-				keyPrvKey:  rsaPKCS8PEM,
+				keyPrvKey:  keys.rsaPKCS8,
 				keyBaseURL: ts.URL,
 			},
 		})
@@ -1556,7 +1447,7 @@ func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
 
 		stored, cfgErr := b.Config(ctx, storage)
 		assert.NilError(t, cfgErr)
-		assert.Equal(t, stored.PrvKey, rsaPKCS8PEM)
+		assert.Equal(t, stored.PrvKey, keys.rsaPKCS8)
 
 		readResp, readErr := b.HandleRequest(ctx, &logical.Request{
 			Storage:   storage,
@@ -1587,99 +1478,45 @@ func TestBackend_PathConfigPKCS8PrivateKey(t *testing.T) {
 	t.Run("InvalidAndUnsupportedKeysRejected", func(t *testing.T) {
 		t.Parallel()
 
-		ecKey, ecErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		assert.NilError(t, ecErr)
-
-		ecPKCS8DER, ecMarshalErr := x509.MarshalPKCS8PrivateKey(ecKey)
-		assert.NilError(t, ecMarshalErr)
-		ecPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "PRIVATE KEY",
-			Bytes: ecPKCS8DER,
-		})))
-
-		ecPKCS1DER, ecPKCS1Err := x509.MarshalECPrivateKey(ecKey)
-		assert.NilError(t, ecPKCS1Err)
-		ecPrivatePEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "EC PRIVATE KEY",
-			Bytes: ecPKCS1DER,
-		})))
-
-		_, edKey, edErr := ed25519.GenerateKey(rand.Reader)
-		assert.NilError(t, edErr)
-		edPKCS8DER, edMarshalErr := x509.MarshalPKCS8PrivateKey(edKey)
-		assert.NilError(t, edMarshalErr)
-		edPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "PRIVATE KEY",
-			Bytes: edPKCS8DER,
-		})))
-
-		pubDER, pubErr := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
-		assert.NilError(t, pubErr)
-		pubPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "PUBLIC KEY",
-			Bytes: pubDER,
-		})))
-
-		corruptPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "PRIVATE KEY",
-			Bytes: []byte("corrupt-pkcs8-key-bytes"),
-		})))
-		corruptPKCS1PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "RSA PRIVATE KEY",
-			Bytes: []byte("corrupt-pkcs1-key-bytes"),
-		})))
-		encryptedPKCS8PEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type:  "ENCRYPTED PRIVATE KEY",
-			Bytes: []byte("encrypted-pkcs8-key-bytes"),
-		})))
-		encryptedLegacyRSAPEM := strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{
-			Type: "RSA PRIVATE KEY",
-			Headers: map[string]string{
-				"Proc-Type": "4,ENCRYPTED",
-				"DEK-Info":  "AES-128-CBC,0123456789ABCDEF0123456789ABCDEF",
-			},
-			Bytes: []byte("encrypted-legacy-rsa-bytes"),
-		})))
-
 		cases := []struct {
 			name   string
 			prvKey string
 		}{
 			{
 				name:   "ECDSAPKCS8",
-				prvKey: ecPKCS8PEM,
+				prvKey: keys.ecdsaPKCS8,
 			},
 			{
 				name:   "Ed25519PKCS8",
-				prvKey: edPKCS8PEM,
+				prvKey: keys.ed25519PKCS8,
 			},
 			{
 				name:   "CorruptPKCS8",
-				prvKey: corruptPKCS8PEM,
+				prvKey: keys.corruptPKCS8,
 			},
 			{
 				name:   "CorruptPKCS1",
-				prvKey: corruptPKCS1PEM,
+				prvKey: keys.corruptPKCS1,
 			},
 			{
 				name:   "TrailingGarbageAfterPKCS8",
-				prvKey: rsaPKCS8PEM + "\ntrailing-garbage",
+				prvKey: keys.rsaPKCS8 + "\ntrailing-garbage",
 			},
 			{
 				name:   "PublicKeyPEM",
-				prvKey: pubPEM,
+				prvKey: keys.rsaPublicPEM,
 			},
 			{
 				name:   "ECPrivateKeyPEM",
-				prvKey: ecPrivatePEM,
+				prvKey: keys.ecdsaSEC1,
 			},
 			{
 				name:   "EncryptedPrivateKeyPEM",
-				prvKey: encryptedPKCS8PEM,
+				prvKey: keys.encryptedPKCS8,
 			},
 			{
 				name:   "EncryptedLegacyRSAPEM",
-				prvKey: encryptedLegacyRSAPEM,
+				prvKey: keys.encryptedLegacyRSA,
 			},
 			{
 				name:   "NonPEMInput",
