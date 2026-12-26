@@ -20,30 +20,26 @@ const pathPatternPermissionSets = "permissionsets"
 const (
 	pathPermissionSetHelpSyn  = `Read/write GitHub permission sets for GitHub access tokens.`
 	pathPermissionSetHelpDesc = `
-This path allows you create permission sets which automatically bind sets of
-permissions to returned GitHub access tokens. Access tokens generated under a
-permission set subpath will have the given set of permission on GitHub. The
-following is a sample payload:
+Store the installation, repositories and permissions for tokens minted using
+this permission set. Provide installation_id or org_name. If you provide both,
+installation_id takes precedence.
+
+Sample payload:
 
 {
 	"installation_id": 123,
-	"org_name": "acme",
+	"org_name": "example-org",
 	"repositories": [
 		"test-repo",
-		"demo-repo",
-		"fubar",
-		...
-	]
+		"demo-repo"
+	],
 	"repository_ids": [
-		123,
 		456,
-		789,
-		...
-	]
+		789
+	],
 	"permissions": {
 		"pull_requests": "read",
-		"contents": "read",
-		...
+		"contents": "read"
 	}
 }`
 	pathListPermissionSetHelpSyn  = `List existing permission sets.`

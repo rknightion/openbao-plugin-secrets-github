@@ -16,7 +16,15 @@ import (
 var projectVersion string
 
 const backendHelp = `
-GitHub Apps Token Backend
+Mint short-lived GitHub App installation tokens.
+
+Write the GitHub App settings to config, then read installations to find its
+installation IDs. Store a reusable token scope at permissionset/<name> and list
+stored sets with permissionsets.
+
+Use token/<permissionset> to mint a token with a stored scope, or token to
+supply the installation and scope in the request. Read info for plugin details
+and metrics for operational metrics. All paths are relative to the mount.
 `
 
 const (

@@ -27,7 +27,7 @@ const (
 	keyBaseURL                    = "base_url"
 	descBaseURL                   = "HTTPS base URL for API requests (defaults to the public GitHub API)."
 	keyExcludeRepositoryMetadata  = "exclude_repository_metadata"
-	descExcludeRepositoryMetadata = "Minimise token response 'data.repositories' content to 'data.repositories.*.names'"
+	descExcludeRepositoryMetadata = "Return a flat list of repository names in token response data.repositories instead of full repository objects."
 )
 
 const pathConfigHelpSyn = `
