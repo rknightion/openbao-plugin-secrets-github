@@ -90,7 +90,8 @@ surface this way. The error includes GitHub's HTTP status, a sanitised, bounded 
 GitHub signals a rate limit (`Retry-After` or `X-RateLimit-Reset` on HTTP 429, or HTTP 403 with
 `X-RateLimit-Remaining: 0` or `Retry-After`). The `vault_github_token_upstream_errors_total`
 counter in [Observability](observability.md#metrics) tracks these failures by `operation` and
-`reason`; see the [API reference](reference/api.md#get-githubinstallations).
+`reason`. The engine may retry some failures before returning the final error; see
+[GitHub request retries](reference/api.md#github-request-retries).
 
 **Fix.** Read the embedded GitHub response body and headers to isolate the cause:
 
