@@ -427,31 +427,55 @@ jobs:
 
       - name: Verify pushed image matches checksums.txt
         # The Containerfile just COPYs dist/..._linux_${arch} into the
-        # image -- it does not rebuild. So the pushed image's binary
-        # should be byte-identical to what's in dist/checksums.txt. This
-        # is the check that would have caught the v0.1.0 problem in CI:
-        # that release's image and its checksums.txt came from two
-        # different runs and silently diverged. Pull the just-pushed
-        # linux/amd64 image, extract the binary, and compare its hash
-        # against the checksums.txt about to be uploaded.
+        # image -- it does not rebuild. So each pushed image's binary
+        # should be byte-identical to what's in dist/checksums.txt. Pull
+        # the just-pushed linux/amd64 and linux/arm64/v8 images, extract
+        # each binary, and compare its hash against the checksums.txt
+        # about to be uploaded.
         env:
           IMAGE: ghcr.io/rknightion/openbao-plugin-secrets-github:${{ needs.resolve.outputs.tag }}
         run: |
-          docker pull --platform linux/amd64 "$IMAGE"
-          cid=$(docker create --platform linux/amd64 "$IMAGE")
-          docker cp "$cid:/openbao-plugin-secrets-github" ./image-binary-amd64
-          docker rm "$cid" >/dev/null
-          actual=$(sha256sum ./image-binary-amd64 | awk '{print $1}')
-          expected=$(grep 'linux_amd64' dist/checksums.txt | awk '{print $1}')
-          if [ -z "$expected" ]; then
-            echo "::error::no linux_amd64 line found in dist/checksums.txt"
-            exit 1
-          fi
-          if [ "$actual" != "$expected" ]; then
-            echo "::error::pushed image amd64 binary sha256 ($actual) does not match checksums.txt ($expected)"
-            exit 1
-          fi
-          echo "verified: image amd64 binary matches checksums.txt ($actual)"
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          cid=""
+          cleanup() {
+            if [ -n "$cid" ]; then
+              docker rm -f "$cid" >/dev/null 2>&1 || true
+            fi
+            rm -rf "$scratch"
+          }
+          trap cleanup EXIT
+
+          for entry in linux/amd64:amd64 linux/arm64/v8:arm64; do
+            platform="${entry%%:*}"
+            arch="${entry#*:}"
+            binary="openbao-plugin-secrets-github_linux_${arch}"
+            dest="${scratch}/image-binary-${arch}"
+
+            docker pull --platform "$platform" "$IMAGE"
+            cid=$(docker create --platform "$platform" "$IMAGE")
+            docker cp "$cid:/openbao-plugin-secrets-github" "$dest"
+            docker rm "$cid" >/dev/null
+            cid=""
+
+            actual=$(sha256sum "$dest" | awk '{print $1}')
+            matches=$(grep -E "^[^[:space:]]+[[:space:]]+${binary}$" dist/checksums.txt || true)
+            if [ -z "$matches" ]; then
+              echo "::error::no ${binary} line found in dist/checksums.txt for ${arch}"
+              exit 1
+            fi
+            line_count=$(printf '%s\n' "$matches" | wc -l | tr -d ' ')
+            if [ "$line_count" -ne 1 ]; then
+              echo "::error::expected exactly one ${binary} line in dist/checksums.txt for ${arch}, found ${line_count}"
+              exit 1
+            fi
+            expected=$(printf '%s\n' "$matches" | awk '{print $1}')
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::pushed image ${arch} binary sha256 ($actual) does not match checksums.txt ($expected)"
+              exit 1
+            fi
+            echo "verified: image ${arch} binary matches checksums.txt ($actual)"
+          done
 
       - name: Attach binaries and checksums to the release
         # softprops/action-gh-release re-PATCHes the whole release object
