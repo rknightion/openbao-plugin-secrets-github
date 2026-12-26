@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"gotest.tools/v3/assert"
 
@@ -77,6 +79,64 @@ func TestBackend_SpecialPaths(t *testing.T) {
 		sp := b.SpecialPaths()
 		assert.Assert(t, sp != nil)
 		assert.DeepEqual(t, sp.Unauthenticated, []string{pathPatternInfo, pathPatternMetrics})
+	})
+}
+
+func TestBackend_PathDiscovery(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PermissionSetJSON", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Operation: logical.HelpOperation,
+			Path:      "permissionset/example",
+			Storage:   storage,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, resp != nil)
+
+		help, ok := resp.Data["help"].(string)
+		assert.Assert(t, ok)
+		_, sample, ok := strings.Cut(help, "\n{\n")
+		assert.Assert(t, ok, "permission set help has no sample JSON object")
+		sample, _, ok = strings.Cut(sample, "\n}")
+		assert.Assert(t, ok, "permission set help has no closing brace for its sample JSON object")
+		if !json.Valid([]byte("{\n" + sample + "\n}")) {
+			t.Fatal("permission set help sample is not valid JSON")
+		}
+	})
+
+	t.Run("InstallationsOpenAPI", func(t *testing.T) {
+		t.Parallel()
+
+		b, storage := testBackend(t)
+		// Root help expects the plugin environment supplied by OpenBao.
+		b.System().(*logical.StaticSystemView).PluginEnvironment = &logical.PluginEnvironment{}
+		resp, err := b.HandleRequest(context.Background(), &logical.Request{
+			Operation: logical.HelpOperation,
+			Storage:   storage,
+		})
+		assert.NilError(t, err)
+		assert.Assert(t, resp != nil)
+
+		doc, ok := resp.Data["openapi"].(*framework.OASDocument)
+		assert.Assert(t, ok)
+		path := doc.Paths["/installations"]
+		assert.Assert(t, path != nil && path.Get != nil, "OpenAPI lacks GET /installations")
+
+		// Path-level parameters apply to the GET operation as well.
+		i := slices.IndexFunc(path.Parameters, func(p framework.OASParameter) bool { return p.Name == "detailed" })
+		if i < 0 {
+			t.Fatal("OpenAPI GET /installations lacks the detailed parameter")
+		}
+		param := path.Parameters[i]
+		assert.Equal(t, param.In, "query")
+		assert.Equal(t, param.Required, false)
+		assert.Assert(t, param.Schema != nil)
+		assert.Equal(t, param.Schema.Type, "boolean")
+		assert.Equal(t, param.Schema.Default, false)
 	})
 }
 
