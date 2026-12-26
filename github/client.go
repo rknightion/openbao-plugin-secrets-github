@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -63,6 +65,8 @@ const (
 	maxInstallationEntries                 = 10_000
 	maxInstallationPages                   = 100
 	maxInstallationFetchDuration           = 30 * time.Second
+	maxRequestAttempts                     = 3
+	maxRetryWait                           = 10 * time.Second
 )
 
 // Client encapsulates an HTTP client for talking to the configured GitHub App.
@@ -422,8 +426,7 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 		req.Header.Set("Content-Type", "application/json")
 	}
 
-	// Perform the request, re-using the shared transport.
-	res, err := c.installationsClient.Do(req)
+	res, err := doWithRetry(c.installationsClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnableToCreateAccessToken, err)
 	}
@@ -791,8 +794,7 @@ func (c *Client) fetchInstallationsPage(
 
 	req.Header.Set("User-Agent", projectName)
 
-	// Perform the request, re-using the client's shared transport.
-	res, err := c.installationsClient.Do(req)
+	res, err := doWithRetry(c.installationsClient, req)
 	if err != nil {
 		return nil, "", 0, fmt.Errorf("%w: %w", errUnableToGetInstallations, err)
 	}
@@ -978,6 +980,113 @@ func finishBoundedDecode(
 	}
 
 	return responseBytes, readErr
+}
+
+// doWithRetry leaves the final response body to the caller, which owns decoding
+// and error reporting. Only the bodies of discarded attempts are closed here.
+func doWithRetry(client *http.Client, req *http.Request) (*http.Response, error) {
+	ctx := req.Context()
+
+	for attempt := 0; ; attempt++ {
+		// The App transport adds headers in place. Keep the original request and
+		// its headers pristine, and reopen the request body after the first try.
+		next := req.Clone(ctx)
+		if attempt > 0 && req.Body != nil {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+
+			next.Body = body
+		}
+
+		res, err := client.Do(next)
+		// Do can return both a response and an error when it refuses a redirect.
+		if attempt+1 == maxRequestAttempts || ctx.Err() != nil ||
+			(res != nil && err != nil) || (req.Body != nil && req.GetBody == nil) {
+			return res, err
+		}
+
+		wait, retry := upstreamRetryWait(req.Method, res, attempt)
+		deadline, hasDeadline := ctx.Deadline()
+		if !retry || (hasDeadline && wait >= time.Until(deadline)) {
+			return res, err
+		}
+
+		if res != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, maxErrorResponseBytes))
+			_ = res.Body.Close()
+		}
+
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+
+		timer.Stop()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func upstreamRetryWait(method string, res *http.Response, attempt int) (time.Duration, bool) {
+	idempotent := method == http.MethodGet || method == http.MethodDelete
+	base := (125 * time.Millisecond) << attempt
+	backoff := base + rand.N(base) //nolint:gosec // G404: retry jitter is not security-sensitive.
+
+	if res == nil {
+		return backoff, idempotent
+	}
+
+	rateLimited := isRateLimitedResponse(res)
+	switch {
+	case rateLimited:
+		// A rate limit reached after following a redirect does not establish
+		// that the original token POST was rejected before minting.
+		if !idempotent && (res.Request == nil || res.Request.Response != nil) {
+			return 0, false
+		}
+	case !idempotent || res.StatusCode < 500 || res.StatusCode >= 600:
+		return 0, false
+	}
+
+	if value := strings.TrimSpace(res.Header.Get("Retry-After")); value != "" {
+		if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+			if seconds < 0 || seconds > int64(maxRetryWait/time.Second) {
+				return 0, false
+			}
+
+			return max(backoff, time.Duration(seconds)*time.Second), true
+		}
+
+		date, err := http.ParseTime(value)
+		if err != nil {
+			return 0, false
+		}
+
+		wait := max(backoff, time.Until(date))
+
+		return wait, wait <= maxRetryWait
+	}
+
+	if !rateLimited {
+		return backoff, true
+	}
+
+	// Without a server-supplied wait or reset, the limit may not clear soon.
+	if strings.TrimSpace(res.Header.Get("X-RateLimit-Remaining")) != "0" {
+		return 0, false
+	}
+
+	now := time.Now()
+	reset, err := strconv.ParseInt(strings.TrimSpace(res.Header.Get("X-RateLimit-Reset")), 10, 64)
+	if err != nil || reset <= 0 || reset > now.Add(maxRetryWait).Unix() {
+		return 0, false
+	}
+
+	return max(backoff, time.Unix(reset, 0).Sub(now)), true
 }
 
 func boundedUpstreamError(res *http.Response) error {
@@ -1187,8 +1296,7 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 	req.Header.Set("User-Agent", projectName)
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 
-	// Perform the request, re-using the shared transport.
-	res, err := c.revocationClient.Do(req)
+	res, err := doWithRetry(c.revocationClient, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errUnableToRevokeAccessToken, err)
 	}
