@@ -878,6 +878,135 @@ func TestClient_UpstreamErrorHeaders(t *testing.T) {
 	})
 }
 
+func TestClient_UpstreamRetry(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		method      string
+		firstStatus int
+		retryAfter  string
+		persistent  bool
+		wantCalls   int32
+		wantError   string
+	}{
+		{name: "ListRecoversFrom502", method: http.MethodGet, firstStatus: 502, wantCalls: 2},
+		{name: "RevokeRecoversFrom502", method: http.MethodDelete, firstStatus: 502, wantCalls: 2},
+		{name: "ListRecoversFromTransportError", method: http.MethodGet, wantCalls: 2},
+		{name: "RevokeRecoversFromTransportError", method: http.MethodDelete, wantCalls: 2},
+		{name: "ListStopsAfterThreeAttempts", method: http.MethodGet, firstStatus: 502, persistent: true, wantCalls: 3, wantError: "502 Bad Gateway"},
+		{name: "TokenDoesNotRetry502", method: http.MethodPost, firstStatus: 502, wantCalls: 1, wantError: "502 Bad Gateway"},
+		{name: "TokenDoesNotRetryTransportError", method: http.MethodPost, wantCalls: 1, wantError: "EOF"},
+		{name: "TokenRetriesShort429", method: http.MethodPost, firstStatus: 429, retryAfter: "0", wantCalls: 2},
+		{name: "TokenRetriesShort403", method: http.MethodPost, firstStatus: 403, retryAfter: "0", wantCalls: 2},
+		{name: "TokenDoesNotRetryRedirected429", method: http.MethodPost, firstStatus: 303, retryAfter: "0", wantCalls: 1, wantError: "429 Too Many Requests"},
+		{name: "ListReturnsLongRetryAfterImmediately", method: http.MethodGet, firstStatus: 429, retryAfter: "20", wantCalls: 1, wantError: "retry_after=20"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int32
+
+			ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/redirected" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+					w.WriteHeader(http.StatusTooManyRequests)
+
+					return
+				}
+
+				assert.Check(t, is.Equal(r.Method, tc.method))
+				if r.Method == http.MethodPost {
+					assert.Check(t, is.Len(r.Header.Values("Accept"), 1))
+					var body tokenConstraints
+					assert.Check(t, json.NewDecoder(r.Body).Decode(&body))
+					assert.Check(t, is.DeepEqual(body.Permissions, testPerms))
+				}
+
+				if calls.Add(1) == 1 || tc.persistent {
+					if tc.firstStatus == 0 {
+						// Close the connection without sending an HTTP response.
+						conn, _, err := http.NewResponseController(w).Hijack()
+						if assert.Check(t, err) {
+							assert.Check(t, conn.Close())
+						}
+
+						return
+					}
+
+					if tc.firstStatus == http.StatusSeeOther {
+						w.Header().Set("Location", "/redirected")
+					}
+
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+
+					w.WriteHeader(tc.firstStatus)
+
+					return
+				}
+
+				switch r.Method {
+				case http.MethodGet:
+					_, err := fmt.Fprintf(w, `[{"id":%d,"account":{"login":%q}}]`, testInsID1, testOrgName1)
+					assert.Check(t, err)
+				case http.MethodPost:
+					_, err := fmt.Fprintf(w, `{"token":%q,"expires_at":%q}`, testToken, testTokenExp)
+					assert.Check(t, err)
+				case http.MethodDelete:
+					w.WriteHeader(http.StatusOK)
+				}
+			}))
+			defer ts.Close()
+
+			client, err := NewClient(&Config{AppID: testAppID1, PrvKey: testPrvKeyValid, BaseURL: ts.URL})
+			assert.NilError(t, err)
+			trustTestServer(t, client, ts)
+
+			// Bound a broken wait without adding a deadline that pre-empts the retry cap.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			watchdog := time.AfterFunc(3*time.Second, cancel)
+			defer watchdog.Stop()
+
+			var res *logical.Response
+			switch tc.method {
+			case http.MethodGet:
+				res, err = client.ListInstallations(ctx)
+			case http.MethodPost:
+				res, err = client.Token(ctx, &tokenRequest{
+					InstallationID:   testInsID1,
+					tokenConstraints: tokenConstraints{Permissions: testPerms},
+				})
+			case http.MethodDelete:
+				res, err = client.RevokeToken(ctx, testToken)
+			}
+
+			assert.Check(t, is.Equal(calls.Load(), tc.wantCalls))
+			if tc.wantError != "" {
+				assert.ErrorContains(t, err, tc.wantError)
+				assert.Assert(t, is.Nil(res))
+				assert.NilError(t, ctx.Err())
+
+				return
+			}
+
+			assert.NilError(t, err)
+			switch tc.method {
+			case http.MethodGet:
+				assert.DeepEqual(t, res.Data, map[string]any{testOrgName1: testInsID1})
+			case http.MethodPost:
+				assert.Equal(t, res.Data["token"], testToken)
+			case http.MethodDelete:
+				assert.DeepEqual(t, res, &logical.Response{})
+			}
+		})
+	}
+}
+
 func TestClient_RevokeToken(t *testing.T) {
 	t.Parallel()
 
