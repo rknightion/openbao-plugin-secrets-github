@@ -837,6 +837,7 @@ func TestBackend_PathPermissionSetConcurrentMutations(t *testing.T) {
 			deleteErr = <-deleteErrCh
 		}
 		assert.NilError(t, deleteErr)
+		assert.Assert(t, !deleteFinishedEarly, "second request finished before the first was released")
 
 		resp, err := b.HandleRequest(context.Background(), &logical.Request{
 			Storage:   storage,
