@@ -31,8 +31,10 @@ errors without an HTTP response.
 
 ## Grafana dashboard
 
-`dashboard.json` at the repository root is a ready-to-import Grafana dashboard built against these
-metrics. It shows:
+[`dashboard.json`](https://github.com/rknightion/openbao-plugin-secrets-github/blob/main/dashboard.json)
+is a ready-to-import Grafana dashboard built against these metrics. It declares Grafana `13.4.1` and
+uses Stat and Time series panels. If your Grafana instance cannot render these panel types, upgrade
+Grafana before importing the dashboard. It shows:
 
 - **Token creation successes over period** — count of successful `github/token` requests in the
   selected time range.
