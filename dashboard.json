@@ -91,7 +91,7 @@
       },
       "targets": [
         {
-          "expr": "sum(round(increase(vault_github_token_request_duration_seconds_count{success=\"true\"}[$__range]))) without (permissions, repository_ids)",
+          "expr": "sum(round(increase(vault_github_token_request_duration_seconds_count{success=\"true\"}[$__range])))",
           "instant": true,
           "refId": "A"
         }
@@ -134,7 +134,7 @@
       },
       "targets": [
         {
-          "expr": "(sum(round(increase(vault_github_token_request_duration_seconds_count{success!=\"true\"}[$__range]))) without (permissions,repository_ids)) > 0",
+          "expr": "sum(round(increase(vault_github_token_request_duration_seconds_count{success!=\"true\"}[$__range]))) > 0",
           "instant": true,
           "refId": "A"
         }
