@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.3](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.2...v0.2.3) (2026-12-27)
+
+
+### Bug Fixes
+
+* align plugin help and installation discovery with the API ([#425](https://github.com/rknightion/openbao-plugin-secrets-github/issues/425)) ([0a4a464](https://github.com/rknightion/openbao-plugin-secrets-github/commit/0a4a46408cdb296734f70a996796d4c438a785f8))
+* bound retries for GitHub installation operations ([#427](https://github.com/rknightion/openbao-plugin-secrets-github/issues/427)) ([d585479](https://github.com/rknightion/openbao-plugin-secrets-github/commit/d585479046f5d8e27ebb9a898b3a00d730eb1f9f))
+* **dashboard:** aggregate all labels in token creation count Stat panels ([#444](https://github.com/rknightion/openbao-plugin-secrets-github/issues/444)) ([b799a9d](https://github.com/rknightion/openbao-plugin-secrets-github/commit/b799a9dedc61531387e45737dcebc7838c4c0079))
+* migrate the plugin dashboard to stat and time series panels ([#430](https://github.com/rknightion/openbao-plugin-secrets-github/issues/430)) ([7469638](https://github.com/rknightion/openbao-plugin-secrets-github/commit/7469638fe702570d358a77b1d359544d09bc61a4))
+* **release:** guard publish workflow against overwriting existing tags and assets ([#442](https://github.com/rknightion/openbao-plugin-secrets-github/issues/442)) ([ae5f02e](https://github.com/rknightion/openbao-plugin-secrets-github/commit/ae5f02e3558ebcce8e0eaebbd1e70a1a4fd12c47))
+* **release:** include LICENSE and NOTICE in OCI images and GitHub releases ([#437](https://github.com/rknightion/openbao-plugin-secrets-github/issues/437)) ([b093ba2](https://github.com/rknightion/openbao-plugin-secrets-github/commit/b093ba2a525843699bdfeb5fad4d0bec5596908a))
+
 ## [0.2.2](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.1...v0.2.2) (2026-12-24)
 
 
