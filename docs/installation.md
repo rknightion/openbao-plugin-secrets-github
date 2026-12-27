@@ -19,7 +19,9 @@ just build
 ```
 
 Requires the Go version pinned in `go.mod`; `just build` produces an unstripped binary with no build
-metadata baked in. The `/github/info` path (see [Reference: API](reference/api.md#get-githubinfo))
+metadata baked in. Running the binary with `--version` or `-version` prints its embedded name,
+version, and commit (`openbao-plugin-secrets-github dev (commit unknown)` for a local `just build`
+binary). The `/github/info` path (see [Reference: API](reference/api.md#get-githubinfo))
 will report empty version fields unless you inject them yourself with `-ldflags`, matching what the
 release build does (see `.github/workflows/publish.yml` in the repository for the exact `-X`
 injections against `github.projectName`, `github.projectVersion`, `github.projectDocs`, and the
@@ -109,20 +111,107 @@ it from the release's `checksums.txt` on GitHub, matching your platform
 ### Manual registration (any OpenBao/Vault-compatible version)
 
 Place the binary in the configured `plugin_directory`, then register it in the catalog with its
-checksum:
+checksum and release version:
 
 ```sh
-sha256sum /openbao/plugins/openbao-plugin-secrets-github
-bao write sys/plugins/catalog/secret/openbao-plugin-secrets-github \
-    sha_256=<sha256 from the command above> \
-    command=openbao-plugin-secrets-github
+SHASUM=$(sha256sum /openbao/plugins/openbao-plugin-secrets-github | cut -d ' ' -f1)
+bao plugin register \
+    -sha256="$SHASUM" \
+    -command="openbao-plugin-secrets-github" \
+    -version="vX.Y.Z" \
+    secret openbao-plugin-secrets-github
 ```
+
+For release binaries, `-version` must match the tag the binary reports to OpenBao (`openbao-plugin-secrets-github --version` prints it); OpenBao rejects a mismatch. A binary built locally with `just build` carries no version metadata, so omit `-version` when registering a development build.
 
 Then enable it as a secrets engine:
 
 ```sh
 bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugin
 ```
+
+## Upgrading and rolling back
+
+### Upgrade with versioned binaries
+
+Keep the active binary in place while you stage and register the new release so you can switch versions or roll back without re-downloading:
+
+1. Place the new binary in `plugin_directory` under a versioned filename such as `openbao-plugin-secrets-github-vX.Y.Z`, leaving the previous binary intact.
+2. Register the new version in OpenBao's plugin catalog:
+
+    ```sh
+    SHASUM=$(sha256sum /openbao/plugins/openbao-plugin-secrets-github-vX.Y.Z | cut -d ' ' -f1)
+    bao plugin register \
+        -sha256="$SHASUM" \
+        -command="openbao-plugin-secrets-github-vX.Y.Z" \
+        -version="vX.Y.Z" \
+        secret openbao-plugin-secrets-github
+    ```
+
+3. Tune the mount to the target version and reload it:
+
+    ```sh
+    bao secrets tune -plugin-version="vX.Y.Z" github
+    bao plugin reload -mounts=github/
+    ```
+
+4. Confirm the mount is running the expected build:
+
+    ```sh
+    bao read github/info
+    bao secrets list -detailed
+    ```
+
+Stored `github/config`, permission sets, and active leases stay in OpenBao storage across the version switch. When upgrading from a release earlier than `v0.2.0`, review [Security](security.md#token-lifetime-and-revocation) for lease revocation requirements before switching binaries.
+
+### Upgrade with declarative OCI configuration
+
+1. Update the `plugin "secret" "github"` block in `openbao.hcl` with the new release tag and manifest digest (and `version` / `sha256sum` if set).
+2. Download the new binary and register it in OpenBao's plugin catalog before tuning the mount:
+
+    - **When `plugin_auto_download = true`**: send `SIGHUP` to OpenBao so it downloads and (when `plugin_auto_register = true`, the default) registers the new version automatically. If `plugin_auto_register = false`, register it manually with `bao plugin register` as shown below.
+    - **When `plugin_auto_download = false`**: run `bao plugin init -config=/path/to/openbao.hcl` to download the OCI plugin binary into `plugin_directory`. `bao plugin init` only downloads the binary and does **not** register it in OpenBao's plugin catalog, so next either send `SIGHUP` to OpenBao to register it automatically (when `plugin_auto_register = true`) or explicitly register the new version with `bao plugin register`:
+
+        ```sh
+        SHASUM=$(sha256sum /openbao/plugins/<downloaded-binary> | cut -d ' ' -f1)
+        bao plugin register \
+            -sha256="$SHASUM" \
+            -command="<downloaded-binary>" \
+            -version="vX.Y.Z" \
+            secret github
+        ```
+
+3. Existing mounts continue running their current plugin version until you tune and reload them:
+
+    ```sh
+    bao secrets tune -plugin-version="vX.Y.Z" github
+    bao plugin reload -mounts=github/
+    ```
+
+### Cluster reload order
+
+On a multi-node cluster, apply the steps in order:
+
+1. Stage the new binary (or updated declarative configuration and downloaded binary) on **every** node before running `bao secrets tune`. Any node that does not yet hold the binary for the tuned version loses the mount and returns `404` until the binary is present and reloaded there.
+2. Reload all cluster nodes together by adding `-scope=global`:
+
+    ```sh
+    bao plugin reload -mounts=github/ -scope=global
+    ```
+
+    Without `-scope=global`, only the node receiving the request reloads while other nodes continue serving the earlier version.
+3. Check `bao read github/info` against each node directly, because `github/info` reports the build running on the node that answers the request.
+
+### Rolling back
+
+With the previous binary still in `plugin_directory` and registered under its release version, switch the mount back and reload it:
+
+```sh
+bao secrets tune -plugin-version="v<previous>" github
+bao plugin reload -mounts=github/
+```
+
+Add `-scope=global` on a cluster, then confirm the active version on each node with `bao read github/info`.
 
 ## OpenBao version compatibility
 

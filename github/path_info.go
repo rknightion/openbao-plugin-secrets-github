@@ -2,6 +2,7 @@ package github
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -13,6 +14,30 @@ var (
 	projectName string
 	projectDocs string
 )
+
+// VersionString formats the plugin's embedded version and commit metadata for CLI output.
+func VersionString() string {
+	name := projectName
+	if name == "" {
+		name = "openbao-plugin-secrets-github"
+	}
+
+	ver := projectVersion
+	if ver == "" {
+		ver = version.Version
+	}
+
+	if ver == "" {
+		ver = "dev"
+	}
+
+	rev := version.Revision
+	if rev == "" {
+		rev = "unknown"
+	}
+
+	return fmt.Sprintf("%s %s (commit %s)", name, ver, rev)
+}
 
 const pathPatternInfo = "info"
 

@@ -60,3 +60,55 @@ func TestBackend_PathInfoRead(t *testing.T) {
 	}
 	assert.DeepEqual(t, resData, testInfo)
 }
+
+func TestVersionString(t *testing.T) {
+	origProjectName := projectName
+	origProjectVersion := projectVersion
+	origVersion := version.Version
+	origRevision := version.Revision
+	t.Cleanup(func() {
+		projectName = origProjectName
+		projectVersion = origProjectVersion
+		version.Version = origVersion
+		version.Revision = origRevision
+	})
+
+	cases := []struct {
+		name           string
+		projectName    string
+		projectVersion string
+		promVersion    string
+		revision       string
+		want           string
+	}{
+		{
+			name: "DevDefaults",
+			want: "openbao-plugin-secrets-github dev (commit unknown)",
+		},
+		{
+			name:           "ReleaseLdflags",
+			projectName:    "openbao-plugin-secrets-github",
+			projectVersion: "v0.2.2",
+			promVersion:    "0.2.2",
+			revision:       "deadbeef",
+			want:           "openbao-plugin-secrets-github v0.2.2 (commit deadbeef)",
+		},
+		{
+			name:        "PrometheusVersionFallback",
+			promVersion: "0.2.2",
+			revision:    "abc1234",
+			want:        "openbao-plugin-secrets-github 0.2.2 (commit abc1234)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			projectName = tc.projectName
+			projectVersion = tc.projectVersion
+			version.Version = tc.promVersion
+			version.Revision = tc.revision
+
+			assert.Equal(t, VersionString(), tc.want)
+		})
+	}
+}
