@@ -34,7 +34,7 @@ cloud-bootstrap:
     set -euo pipefail
     just setup </dev/null
     go build -mod=readonly -o /dev/null ./...
-    go test -mod=readonly -race -cover -c -o /dev/null ./...
+    CGO_ENABLED=1 go test -mod=readonly -race -cover -c -o /dev/null ./...
 
 # format Go source and this justfile in place
 [group('check')]
@@ -81,7 +81,7 @@ build:
 [group('check')]
 test filter="":
     go build ./...
-    go test -race -coverprofile=coverage.out {{ if filter == "" { "./..." } else { "-run " + quote(filter) + " ./..." } }}
+    CGO_ENABLED=1 go test -race -coverprofile=coverage.out {{ if filter == "" { "./..." } else { "-run " + quote(filter) + " ./..." } }}
 
 # run integration tests against a real local OpenBao server with zero silent skips
 [group('check')]
