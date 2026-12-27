@@ -167,7 +167,20 @@ Stored `github/config`, permission sets, and active leases stay in OpenBao stora
 ### Upgrade with declarative OCI configuration
 
 1. Update the `plugin "secret" "github"` block in `openbao.hcl` with the new release tag and manifest digest (and `version` / `sha256sum` if set).
-2. Download and register the new binary: send `SIGHUP` to OpenBao when `plugin_auto_download = true`, or run `bao plugin init -config=/path/to/openbao.hcl` when `plugin_auto_download = false`.
+2. Download the new binary and register it in OpenBao's plugin catalog before tuning the mount:
+
+    - **When `plugin_auto_download = true`**: send `SIGHUP` to OpenBao so it downloads and (when `plugin_auto_register = true`, the default) registers the new version automatically. If `plugin_auto_register = false`, register it manually with `bao plugin register` as shown below.
+    - **When `plugin_auto_download = false`**: run `bao plugin init -config=/path/to/openbao.hcl` to download the OCI plugin binary into `plugin_directory`. `bao plugin init` only downloads the binary and does **not** register it in OpenBao's plugin catalog, so next either send `SIGHUP` to OpenBao to register it automatically (when `plugin_auto_register = true`) or explicitly register the new version with `bao plugin register`:
+
+        ```sh
+        SHASUM=$(sha256sum /openbao/plugins/<downloaded-binary> | cut -d ' ' -f1)
+        bao plugin register \
+            -sha256="$SHASUM" \
+            -command="<downloaded-binary>" \
+            -version="vX.Y.Z" \
+            secret github
+        ```
+
 3. Existing mounts continue running their current plugin version until you tune and reload them:
 
     ```sh
