@@ -8,8 +8,12 @@
 [![Licence](https://img.shields.io/github/license/rknightion/openbao-plugin-secrets-github?style=flat)](LICENSE)
 
 An [OpenBao](https://openbao.org) secrets engine that mints short-lived,
-permission-scoped GitHub App installation tokens on demand. The App's private
-key stays inside OpenBao's seal-wrapped storage and is never handed to a client.
+permission-scoped GitHub App installation tokens for CI jobs and services.
+It supports GitHub.com and [GitHub Enterprise Server](docs/configuration.md#githubconfig).
+The App's private key stays inside OpenBao's seal-wrapped storage.
+
+[Mint your first token](#quick-start) or see the [installation guide](docs/installation.md)
+for supported OpenBao versions and registration options.
 
 This is an independently maintained fork of
 [`martinbaillie/vault-plugin-secrets-github`](https://github.com/martinbaillie/vault-plugin-secrets-github)
@@ -64,6 +68,10 @@ sequenceDiagram
   [`dashboard.json`](dashboard.json).
 
 ## Quick start
+
+You need an OpenBao server you can administer and a GitHub App installed on the
+repositories you want to access. Check the [prerequisites](docs/getting-started.md#prerequisites)
+for the App credentials and installation details to have on hand.
 
 ### 1. Register the plugin (OpenBao 2.7+)
 
