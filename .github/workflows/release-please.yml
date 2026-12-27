@@ -12,6 +12,7 @@ on:
       - ".renovaterc"
       - ".renovaterc.json"
       - ".renovaterc.json5"
+  workflow_dispatch: {}
 
 permissions:
   contents: read
