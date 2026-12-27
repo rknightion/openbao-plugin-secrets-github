@@ -42,6 +42,9 @@ Grafana before importing the dashboard. It shows:
 - **Plugin version** — the currently reporting `vault_github_token_build_info` version label.
 - **Token creation latency** — request-duration quantiles over time.
 
+Both count panels sum rounded per-series increases across all matching labels and scrape targets
+in the selected time range.
+
 ### Importing it
 
 1. In Grafana, go to **Dashboards → New → Import**.
