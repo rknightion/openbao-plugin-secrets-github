@@ -76,7 +76,7 @@ already exists overwrites the stored token request in place.
 
 If `bao read` shows a permission value with another pair embedded in it, such as
 `write,pull_requests=write`, rewrite the set with its full intended configuration. Stored values
-are not repaired automatically.
+are not repaired automatically and are sent to GitHub as stored, so token requests can fail.
 
 ## Why bother, when `github/token` can do the same thing
 

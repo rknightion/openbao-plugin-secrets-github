@@ -85,6 +85,8 @@ OpenBao launches the plugin binary on the OpenBao host and passes its environmen
 
 The engine attempts HTTP/2 for HTTPS connections and closes idle connections after `90s`.
 Lease revocations reuse a shared transport; each lease retains its own revocation URL.
+GitHub requests use the build's project name as their `User-Agent`, or
+`openbao-plugin-secrets-github` when that name was not injected at build time.
 
 ## Example
 

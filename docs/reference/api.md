@@ -118,7 +118,8 @@ when you request a token using `org_name`, stopping after the first page that ho
 The lookup fails if it exceeds 100 pages, 10000 installations, 4194304 bytes per page,
 33554432 bytes in total, or 30s. A page URL is limited to 8192 bytes and a `Link` header to
 16384 bytes. Repeated page URLs are rejected. Pagination links and redirects must stay on the
-configured API origin and within its base path.
+configured API origin and within its base path. An omitted HTTPS port and port `443` count as the
+same origin.
 
 **Errors:** returns HTTP 400 naming the missing fields if `github/config` is not configured
 (missing `app_id`, `prv_key`, or both). Returns an error if client initialisation fails, if reading
@@ -160,7 +161,8 @@ fresh token just as a write does, regardless of HTTP verb.
 | `permissions` | JSON object or CLI `key=value` pairs | no | Permission names mapped to access levels. GitHub defines the allowed levels for each permission: for example, `contents` supports `read` and `write`, while `organization_custom_properties` also supports `admin`. See [GitHub's installation token request parameters](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app). |
 
 On the CLI, separate pairs with commas in one `permissions=` argument or repeat the argument
-with one pair each. Malformed pairs return HTTP 400.
+with one pair each. Each permission name and access level must be non-empty; malformed pairs and
+comma-separated pairs embedded in a JSON object value return HTTP 400.
 
 At least one of `installation_id` or `org_name` is required; omitting both returns an HTTP 400
 error response (`installation_id or org_name is a required parameter`). A negative
