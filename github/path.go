@@ -14,6 +14,7 @@ const (
 	errUnknownField      = Error("unknown field")
 	errUnknownFields     = Error("unknown fields")
 	errEmptyConstraint   = Error("cannot be empty")
+	errInvalidPerms      = Error("permissions must contain valid key=value pairs with distinct names")
 	errNegativeInstallID = Error("installation_id must not be negative")
 )
 
@@ -68,7 +69,12 @@ func setConstraints(d *framework.FieldData, c *tokenConstraints) error {
 			return fmt.Errorf("%s %w", keyPerms, errEmptyConstraint)
 		}
 
-		next.Permissions = perms
+		parsed, err := parsePermissions(perms, isPermissionPairInput(d.Raw[keyPerms]))
+		if err != nil {
+			return err
+		}
+
+		next.Permissions = parsed
 	}
 
 	if v, ok := d.GetOk(keyRepoIDs); ok {
@@ -92,6 +98,50 @@ func setConstraints(d *framework.FieldData, c *tokenConstraints) error {
 	*c = next
 
 	return nil
+}
+
+// isPermissionPairInput separates CLI pair lists from maps, whose values must
+// remain individual access levels.
+func isPermissionPairInput(raw any) bool {
+	switch v := raw.(type) {
+	case string, []string:
+		return true
+	case []any:
+		for _, item := range v {
+			if _, ok := item.(string); !ok {
+				return false
+			}
+		}
+
+		return true
+	default:
+		return false
+	}
+}
+
+func parsePermissions(perms map[string]string, pairInput bool) (map[string]string, error) {
+	parsed := make(map[string]string, len(perms))
+	for name, level := range perms {
+		if strings.ContainsAny(name, ",=") || (!pairInput && strings.Contains(level, ",")) {
+			return nil, errInvalidPerms
+		}
+
+		// TypeKVPairs splits each CLI argument at its first equals sign only.
+		for pair := range strings.SplitSeq(name+"="+level, ",") {
+			key, value, ok := strings.Cut(pair, "=")
+			if !ok || strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" || strings.Contains(value, "=") {
+				return nil, errInvalidPerms
+			}
+
+			if _, exists := parsed[key]; exists {
+				return nil, errInvalidPerms
+			}
+
+			parsed[key] = value
+		}
+	}
+
+	return parsed, nil
 }
 
 // tokenRequestFields returns a fresh field schema map for endpoints that accept

@@ -74,6 +74,10 @@ bao delete github/permissionset/ci-release     # remove it
 `CREATE` and `UPDATE` on `github/permissionset/<name>` behave identically — writing to a name that
 already exists overwrites the stored token request in place.
 
+If `bao read` shows a permission value with another pair embedded in it, such as
+`write,pull_requests=write`, rewrite the set with its full intended configuration. Stored values
+are not repaired automatically.
+
 ## Why bother, when `github/token` can do the same thing
 
 A permission set exists so the *shape* of a token — which installation, which repositories, which
