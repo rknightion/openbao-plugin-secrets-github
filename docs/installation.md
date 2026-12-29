@@ -108,10 +108,13 @@ plugin "secret" "github" {
 it from the release's `checksums.txt` on GitHub, matching your platform
 (`openbao-plugin-secrets-github_linux_amd64` or `_linux_arm64`).
 
+Both declarative examples register the plugin as `github`. After registration,
+[enable the secrets engine](getting-started.md#1-enable-the-secrets-engine) using that catalog name.
+
 ### Manual registration (any OpenBao/Vault-compatible version)
 
-Place the binary in the configured `plugin_directory`, then register it in the catalog with its
-checksum and release version:
+Place the binary in the configured `plugin_directory`, then register it in the catalog as
+`openbao-plugin-secrets-github` with its checksum and release version:
 
 ```sh
 SHASUM=$(sha256sum /openbao/plugins/openbao-plugin-secrets-github | cut -d ' ' -f1)
@@ -124,7 +127,7 @@ bao plugin register \
 
 For release binaries, `-version` must match the tag the binary reports to OpenBao (`openbao-plugin-secrets-github --version` prints it); OpenBao rejects a mismatch. A binary built locally with `just build` carries no version metadata, so omit `-version` when registering a development build.
 
-Then enable it as a secrets engine:
+Then enable it with the same catalog name. The mount path is still `github`:
 
 ```sh
 bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugin
@@ -134,7 +137,9 @@ bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugi
 
 ### Upgrade with versioned binaries
 
-Keep the active binary in place while you stage and register the new release so you can switch versions or roll back without re-downloading:
+If you registered the binary manually, register the new version under the same catalog name.
+This example uses `openbao-plugin-secrets-github`. Keep the active binary in place so you can
+switch versions or roll back without re-downloading:
 
 1. Place the new binary in `plugin_directory` under a versioned filename such as `openbao-plugin-secrets-github-vX.Y.Z`, leaving the previous binary intact.
 2. Register the new version in OpenBao's plugin catalog:
@@ -167,7 +172,7 @@ Stored `github/config`, permission sets, and active leases stay in OpenBao stora
 ### Upgrade with declarative OCI configuration
 
 1. Update the `plugin "secret" "github"` block in `openbao.hcl` with the new release tag and manifest digest (and `version` / `sha256sum` if set).
-2. Download the new binary and register it in OpenBao's plugin catalog before tuning the mount:
+2. Download the new binary and register it under the same `github` catalog name before tuning the mount:
 
     - **When `plugin_auto_download = true`**: send `SIGHUP` to OpenBao so it downloads and (when `plugin_auto_register = true`, the default) registers the new version automatically. If `plugin_auto_register = false`, register it manually with `bao plugin register` as shown below.
     - **When `plugin_auto_download = false`**: run `bao plugin init -config=/path/to/openbao.hcl` to download the OCI plugin binary into `plugin_directory`. `bao plugin init` only downloads the binary and does **not** register it in OpenBao's plugin catalog, so next either send `SIGHUP` to OpenBao to register it automatically (when `plugin_auto_register = true`) or explicitly register the new version with `bao plugin register`:

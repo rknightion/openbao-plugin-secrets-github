@@ -27,12 +27,18 @@ minting a first installation token.
 
 ## 1. Enable the secrets engine
 
+Use the catalog name `github` if you registered the plugin with declarative configuration:
+
 ```sh
-bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugin
+bao secrets enable -path=github -plugin-name=github plugin
 ```
 
-`-path=github` is a convention, not a requirement — every path in this guide assumes it. Mount it
-somewhere else and adjust the paths accordingly.
+If you registered the plugin manually, use the enable command in
+[Manual registration](installation.md#manual-registration-any-openbaovault-compatible-version)
+instead. If the mount is already enabled, continue to step 2.
+
+`-path=github` sets the mount path, which is separate from the catalog name. If you mount it
+elsewhere, adjust the paths in this guide accordingly.
 
 ## 2. Configure the GitHub App
 
