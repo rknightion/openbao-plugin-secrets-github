@@ -15,13 +15,16 @@ var (
 	projectDocs string
 )
 
-// VersionString formats the plugin's embedded version and commit metadata for CLI output.
-func VersionString() string {
-	name := projectName
-	if name == "" {
-		name = "openbao-plugin-secrets-github"
+func projectNameOrDefault() string {
+	if projectName != "" {
+		return projectName
 	}
 
+	return "openbao-plugin-secrets-github"
+}
+
+// VersionString formats the plugin's embedded version and commit metadata for CLI output.
+func VersionString() string {
 	ver := projectVersion
 	if ver == "" {
 		ver = version.Version
@@ -36,7 +39,7 @@ func VersionString() string {
 		rev = "unknown"
 	}
 
-	return fmt.Sprintf("%s %s (commit %s)", name, ver, rev)
+	return fmt.Sprintf("%s %s (commit %s)", projectNameOrDefault(), ver, rev)
 }
 
 const pathPatternInfo = "info"
