@@ -284,6 +284,19 @@ jobs:
             | grep -F -x 'openbao-plugin-secrets-github' >/dev/null \
             || { echo "::error::projectName ldflag did not resolve -- the binary would send an empty User-Agent"; exit 1; }
 
+      - name: Verify release version and commit
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          BUILD_COMMIT: ${{ steps.meta.outputs.commit }}
+        run: |
+          actual=$(dist/openbao-plugin-secrets-github_linux_amd64 --version)
+          expected="openbao-plugin-secrets-github ${RELEASE_TAG} (commit ${BUILD_COMMIT})"
+          if [[ "$actual" != "$expected" ]]; then
+            printf '::error::unexpected --version output: got %s; expected %s\n' "$actual" "$expected" >&2
+            exit 1
+          fi
+          printf 'verified: %s\n' "$actual"
+
       - name: Generate checksums
         run: |
           cp LICENSE NOTICE dist/
