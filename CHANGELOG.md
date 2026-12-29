@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.4](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.3...v0.2.4) (2026-12-29)
+
+
+### Bug Fixes
+
+* parse comma-separated permission pairs consistently ([#475](https://github.com/rknightion/openbao-plugin-secrets-github/issues/475)) ([c281ae5](https://github.com/rknightion/openbao-plugin-secrets-github/commit/c281ae5c791a51173f26f25a9cd617bcdae99bb5))
+* use a consistent source-build user agent and normalise HTTPS ports ([#477](https://github.com/rknightion/openbao-plugin-secrets-github/issues/477)) ([07cc1ba](https://github.com/rknightion/openbao-plugin-secrets-github/commit/07cc1ba0f112f90d8dc8a0c9d3e47c2e00669218))
+
 ## [0.2.3](https://github.com/rknightion/openbao-plugin-secrets-github/compare/v0.2.2...v0.2.3) (2026-12-27)
 
 
