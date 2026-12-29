@@ -30,11 +30,13 @@ token issuance through OpenBao changes that shape:
 
 ## Quickstart
 
-With the plugin already registered in OpenBao's catalog (see
-[Installation](installation.md)):
+With the plugin registered as `github` through declarative configuration (see
+[Installation](installation.md)), enable the mount and configure the App. If you used
+[manual registration](installation.md#manual-registration-any-openbaovault-compatible-version),
+enable the mount there instead and start with `bao write` below.
 
 ```sh
-bao secrets enable -path=github -plugin-name=openbao-plugin-secrets-github plugin
+bao secrets enable -path=github -plugin-name=github plugin
 
 bao write github/config \
     app_id=123456 \
