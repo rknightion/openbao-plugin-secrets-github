@@ -178,6 +178,48 @@ printf 'openbao-plugin-secrets-github %s (commit %s)\n' "$STUB_VERSION" "$STUB_C
 	}
 }
 
+func TestCIWorkflowPushResults(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join(".github", "workflows", "ci.yml"))
+	assert.NilError(t, err)
+	step, ok := findStepByName(parseWorkflowSteps(string(raw)), "Check results")
+	assert.Assert(t, ok, "ci.yml must check required job results")
+
+	for _, skipped := range []string{"", "test", "integration", "image", "zizmor"} {
+		name := "all core jobs passed"
+		if skipped != "" {
+			name = skipped + " skipped"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", step.run)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "GITHUB_EVENT_NAME=push", "PRIVACY_SWEEP=skipped", "BACKLOG_FREEZE=skipped")
+			needs := map[string]map[string]string{"privacy-sweep": {"result": "skipped"}}
+			for _, job := range []string{"test", "integration", "image", "zizmor"} {
+				result := "success"
+				if job == skipped {
+					result = "skipped"
+				}
+				needs[job] = map[string]string{"result": result}
+				cmd.Env = append(cmd.Env, strings.ToUpper(job)+"="+result)
+			}
+			payload, err := json.Marshal(needs)
+			assert.NilError(t, err)
+			cmd.Env = append(cmd.Env, "NEEDS="+string(payload))
+			out, err := cmd.CombinedOutput()
+			if skipped != "" {
+				assert.Assert(t, err != nil, "ci-success accepted skipped %s on push: %s", skipped, out)
+				assert.Assert(t, strings.Contains(string(out), skipped+": skipped"), "check failed for the wrong reason: %s", out)
+				return
+			}
+			assert.NilError(t, err, "ci-success rejected successful core jobs on push: %s", out)
+		})
+	}
+}
+
 func TestPublishWorkflowOverwriteGuard(t *testing.T) {
 	t.Parallel()
 
