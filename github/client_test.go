@@ -1609,6 +1609,11 @@ func TestClient_FetchInstallations_PaginationDestinations(t *testing.T) {
 			wantNextURL: baseURL + "/app/installations?page=2",
 		},
 		{
+			name:        "AllowExplicitDefaultHTTPSPort",
+			linkTarget:  "https://ghe.example.com:443/api/v3/app/installations?page=2",
+			wantNextURL: "https://ghe.example.com:443/api/v3/app/installations?page=2",
+		},
+		{
 			name:       "RejectCrossOrigin",
 			linkTarget: "https://other.example.com/api/v3/app/installations?page=2",
 		},
@@ -1716,17 +1721,28 @@ func TestClient_FetchInstallations_PaginationDestinations(t *testing.T) {
 func TestClient_FetchInstallations_RedirectDestinations(t *testing.T) {
 	t.Parallel()
 
-	const baseURL = "https://ghe.example.com/api/v3"
+	const (
+		origin = "https://ghe.example.com"
+		prefix = "/api/v3"
+		page2  = origin + prefix + "/app/installations?page=2"
+	)
 
 	cases := []struct {
 		name        string
+		basePort    string
 		location    string
 		wantNextURL string
 	}{
 		{
 			name:        "AllowRelativeSameOrigin",
 			location:    "?page=2",
-			wantNextURL: baseURL + "/app/installations?page=2",
+			wantNextURL: page2,
+		},
+		{
+			name:        "AllowImplicitDefaultHTTPSPort",
+			basePort:    ":443",
+			location:    page2,
+			wantNextURL: page2,
 		},
 		{
 			name:     "RejectCrossOrigin",
@@ -1750,6 +1766,7 @@ func TestClient_FetchInstallations_RedirectDestinations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			baseURL := origin + tc.basePort + prefix
 			client, err := NewClient(&Config{
 				AppID:   testAppID1,
 				PrvKey:  testPrvKeyValid,
