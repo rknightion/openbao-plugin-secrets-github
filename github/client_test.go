@@ -1346,6 +1346,48 @@ func TestClient_BaseURLPathPrefix(t *testing.T) {
 	}
 }
 
+func TestClient_UserAgentSourceBuild(t *testing.T) {
+	// Tests that set linker metadata run serially.
+	originalName := projectName
+	t.Cleanup(func() { projectName = originalName })
+	projectName = ""
+
+	const fakeToken = "fixture-token"
+
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Check(t, is.Equal(r.UserAgent(), "openbao-plugin-secrets-github"), "%s User-Agent", r.Method)
+
+		switch r.Method {
+		case http.MethodGet:
+			_, _ = io.WriteString(w, "[]")
+		case http.MethodPost:
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"token":      fakeToken,
+				"expires_at": time.Now().Add(time.Minute).Format(time.RFC3339),
+			})
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer ts.Close()
+
+	client, err := NewClient(&Config{AppID: 1, PrvKey: testPrvKeyValid, BaseURL: ts.URL})
+	assert.NilError(t, err)
+	trustTestServer(t, client, ts)
+	t.Cleanup(client.CloseIdleConnections)
+
+	ctx := context.Background()
+	_, err = client.ListInstallations(ctx)
+	assert.NilError(t, err)
+	_, err = client.Token(ctx, &tokenRequest{InstallationID: 1})
+	assert.NilError(t, err)
+	_, err = client.RevokeToken(ctx, fakeToken)
+	assert.NilError(t, err)
+}
+
 func TestClient_Token_ExcludeRepositoryMetadata(t *testing.T) {
 	t.Parallel()
 
@@ -1567,6 +1609,11 @@ func TestClient_FetchInstallations_PaginationDestinations(t *testing.T) {
 			wantNextURL: baseURL + "/app/installations?page=2",
 		},
 		{
+			name:        "AllowExplicitDefaultHTTPSPort",
+			linkTarget:  "https://ghe.example.com:443/api/v3/app/installations?page=2",
+			wantNextURL: "https://ghe.example.com:443/api/v3/app/installations?page=2",
+		},
+		{
 			name:       "RejectCrossOrigin",
 			linkTarget: "https://other.example.com/api/v3/app/installations?page=2",
 		},
@@ -1674,17 +1721,28 @@ func TestClient_FetchInstallations_PaginationDestinations(t *testing.T) {
 func TestClient_FetchInstallations_RedirectDestinations(t *testing.T) {
 	t.Parallel()
 
-	const baseURL = "https://ghe.example.com/api/v3"
+	const (
+		origin = "https://ghe.example.com"
+		prefix = "/api/v3"
+		page2  = origin + prefix + "/app/installations?page=2"
+	)
 
 	cases := []struct {
 		name        string
+		basePort    string
 		location    string
 		wantNextURL string
 	}{
 		{
 			name:        "AllowRelativeSameOrigin",
 			location:    "?page=2",
-			wantNextURL: baseURL + "/app/installations?page=2",
+			wantNextURL: page2,
+		},
+		{
+			name:        "AllowImplicitDefaultHTTPSPort",
+			basePort:    ":443",
+			location:    page2,
+			wantNextURL: page2,
 		},
 		{
 			name:     "RejectCrossOrigin",
@@ -1708,6 +1766,7 @@ func TestClient_FetchInstallations_RedirectDestinations(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			baseURL := origin + tc.basePort + prefix
 			client, err := NewClient(&Config{
 				AppID:   testAppID1,
 				PrvKey:  testPrvKeyValid,

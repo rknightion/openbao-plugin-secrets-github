@@ -190,10 +190,7 @@ func (c *Client) validateAPIURL(target *url.URL) error {
 		return errInvalidAPIURL
 	}
 
-	if !strings.EqualFold(target.Scheme, c.apiBaseURL.Scheme) ||
-		!strings.EqualFold(target.Hostname(), c.apiBaseURL.Hostname()) ||
-		target.Port() != c.apiBaseURL.Port() ||
-		!urlPathWithinPrefix(target.Path, c.apiBaseURL.Path) {
+	if !sameOrigin(target, c.apiBaseURL) || !urlPathWithinPrefix(target.Path, c.apiBaseURL.Path) {
 		return errInvalidAPIURL
 	}
 
@@ -420,7 +417,7 @@ func (c *Client) token(ctx context.Context, tokReq *tokenRequest) (*logical.Resp
 		return nil, fmt.Errorf("%w: %w", errUnableToBuildAccessTokenReq, err)
 	}
 
-	req.Header.Set("User-Agent", projectName)
+	req.Header.Set("User-Agent", projectNameOrDefault())
 
 	if body.Len() > 0 {
 		req.Header.Set("Content-Type", "application/json")
@@ -792,7 +789,7 @@ func (c *Client) fetchInstallationsPage(
 		return nil, "", 0, err
 	}
 
-	req.Header.Set("User-Agent", projectName)
+	req.Header.Set("User-Agent", projectNameOrDefault())
 
 	res, err := doWithRetry(c.installationsClient, req)
 	if err != nil {
@@ -1293,7 +1290,7 @@ func (c *Client) RevokeToken(ctx context.Context, token string) (*logical.Respon
 		return nil, fmt.Errorf("%w: %w", errUnableToBuildAccessTokenRevReq, err)
 	}
 
-	req.Header.Set("User-Agent", projectName)
+	req.Header.Set("User-Agent", projectNameOrDefault())
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 
 	res, err := doWithRetry(c.revocationClient, req)
