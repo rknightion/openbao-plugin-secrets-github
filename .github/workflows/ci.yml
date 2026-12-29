@@ -136,13 +136,15 @@ jobs:
     steps:
       - name: Check results
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          TEST: ${{ needs.test.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+          IMAGE: ${{ needs.image.result }}
+          ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if grep -q '"result": *"failure"\|"result": *"cancelled"' <<<"$NEEDS"; then
-            echo "::error::a required job failed"
+          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$IMAGE" != "success" || "$ZIZMOR" != "success" ]]; then
+            echo "::error::test: ${TEST}, integration: ${INTEGRATION}, image: ${IMAGE}, zizmor: ${ZIZMOR}; all must pass"
             exit 1
           fi
-          echo "all jobs passed"
       # The retired backlog is frozen. Read the PR's file list without checking out its code.
       - name: Refuse additions and changes under backlog/
         id: backlog-freeze
@@ -173,19 +175,13 @@ jobs:
           fi
           echo "No file under backlog/ is added or changed."
 
-      # A skipped job reports success, so on a pull request the pull request checks must have
-      # actually run and passed.
-      - name: Fail if a pull request check did not run
+      - name: Check pull request-only results
         if: ${{ always() && github.event_name == 'pull_request' }}
         env:
-          TEST: ${{ needs.test.result }}
-          INTEGRATION: ${{ needs.integration.result }}
-          IMAGE: ${{ needs.image.result }}
           PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
           BACKLOG_FREEZE: ${{ steps.backlog-freeze.outcome }}
-          ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$IMAGE" != "success" || "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" || "$ZIZMOR" != "success" ]]; then
-            echo "test: ${TEST}, integration: ${INTEGRATION}, image: ${IMAGE}, privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}, zizmor: ${ZIZMOR}; all must pass on a pull request"
+          if [[ "$PRIVACY_SWEEP" != "success" || "$BACKLOG_FREEZE" != "success" ]]; then
+            echo "::error::privacy-sweep: ${PRIVACY_SWEEP}, backlog-freeze: ${BACKLOG_FREEZE}; both must pass on a pull request"
             exit 1
           fi
