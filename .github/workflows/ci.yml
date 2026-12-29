@@ -104,7 +104,12 @@ jobs:
         with:
           just-version: '1.60.0'
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - run: just image
+      - name: Build and run the amd64 image
+        env:
+          IMAGE: openbao-plugin-secrets-github:dev
+        run: |
+          just image "$IMAGE" </dev/null
+          docker run --rm --pull=never --platform linux/amd64 --network none "$IMAGE" --version
 
   # The lines a pull request adds carry no identifier, email address, public address or credential
   # shape. The reusable fails on any event but pull_request, so it runs on pull requests only.

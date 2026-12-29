@@ -587,6 +587,10 @@ jobs:
               fi
               echo "verified: image ${arch} ${image_name} matches checksums.txt ($actual)"
             done
+
+            if [ "$arch" = amd64 ]; then
+              docker run --rm --pull=never --platform "$platform" --network none "$IMAGE" --version
+            fi
           done
 
       # Attestations are separate artifacts: they add no input to the build and
