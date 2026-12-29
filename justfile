@@ -223,7 +223,7 @@ check: fmt-check lint verify-no-vault-sdk audit test
 image tag="openbao-plugin-secrets-github:dev":
     mkdir -p dist
     GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/openbao-plugin-secrets-github_linux_amd64 .
-    docker buildx build --platform linux/amd64 -t {{ tag }} -f Containerfile .
+    docker buildx build --load --platform linux/amd64 -t {{ quote(tag) }} -f Containerfile .
 
 # run check plus image, which needs a Docker daemon for docker buildx
 [group('check')]
