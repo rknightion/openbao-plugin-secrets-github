@@ -24,8 +24,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Check the docs
-        uses: rknightion/.github/.github/actions/docs-check@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
-      - uses: rknightion/.github/.github/actions/setup-go@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+        uses: rknightion/.github/.github/actions/docs-check@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
+      - uses: rknightion/.github/.github/actions/setup-go@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
         with:
           scope: test
           save: 'true'
@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+      - uses: rknightion/.github/.github/actions/setup-go@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -97,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: rknightion/.github/.github/actions/setup-go@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+      - uses: rknightion/.github/.github/actions/setup-go@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
         with:
           scope: test
       - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
@@ -123,14 +123,14 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
 
   dependency-review:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
       pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+    uses: rknightion/.github/.github/workflows/dependency-review.yml@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
 
   # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
   zizmor:
@@ -138,7 +138,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: rknightion/.github/.github/workflows/zizmor.yml@5219cef42be4ef05913f17b3a601b6abf7e1f003 # v1.69.13
+    uses: rknightion/.github/.github/workflows/zizmor.yml@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
     with:
       enforce: true
 
