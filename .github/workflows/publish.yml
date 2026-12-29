@@ -589,7 +589,13 @@ jobs:
             done
 
             if [ "$arch" = amd64 ]; then
-              docker run --rm --pull=never --platform "$platform" --network none "$IMAGE" --version
+              image_version=$(docker run --rm --pull=never --platform "$platform" --network none "$IMAGE" --version)
+              binary_version=$("dist/$binary" --version)
+              if [[ "$image_version" != "$binary_version" ]]; then
+                printf '::error::unexpected image --version output: got %s; expected %s\n' "$image_version" "$binary_version" >&2
+                exit 1
+              fi
+              printf 'verified: image reports %s\n' "$image_version"
             fi
           done
 

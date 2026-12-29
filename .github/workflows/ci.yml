@@ -109,7 +109,12 @@ jobs:
           IMAGE: openbao-plugin-secrets-github:dev
         run: |
           just image "$IMAGE" </dev/null
-          docker run --rm --pull=never --platform linux/amd64 --network none "$IMAGE" --version
+          version=$(docker run --rm --pull=never --platform linux/amd64 --network none "$IMAGE" --version)
+          printf '%s\n' "$version"
+          if [[ "$version" != 'openbao-plugin-secrets-github '* ]]; then
+            echo '::error::image --version output is missing the plugin name' >&2
+            exit 1
+          fi
 
   # The lines a pull request adds carry no identifier, email address, public address or credential
   # shape. The reusable fails on any event but pull_request, so it runs on pull requests only.
