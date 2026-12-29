@@ -190,10 +190,7 @@ func (c *Client) validateAPIURL(target *url.URL) error {
 		return errInvalidAPIURL
 	}
 
-	if !strings.EqualFold(target.Scheme, c.apiBaseURL.Scheme) ||
-		!strings.EqualFold(target.Hostname(), c.apiBaseURL.Hostname()) ||
-		target.Port() != c.apiBaseURL.Port() ||
-		!urlPathWithinPrefix(target.Path, c.apiBaseURL.Path) {
+	if !sameOrigin(target, c.apiBaseURL) || !urlPathWithinPrefix(target.Path, c.apiBaseURL.Path) {
 		return errInvalidAPIURL
 	}
 
