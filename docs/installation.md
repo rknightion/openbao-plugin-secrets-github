@@ -89,6 +89,8 @@ filesystem, mount a writable volume at that path.
 
 ### Unpinned tags or OpenBao 2.5 and 2.6
 
+OpenBao 2.5 and 2.6 are expected to work based on the plugin protocol, but are not tested.
+
 If you use an unpinned image tag, or run OpenBao 2.5 or 2.6, `sha256sum` is **required** (and
 OpenBao 2.5 and 2.6 also require `version` and `binary_name`):
 
@@ -227,6 +229,10 @@ that speaks the same plugin protocol; the `plugin "secret" "github"` declarative
 `openbao.hcl` - which fetches and verifies the image for you - requires **OpenBao 2.5 or later**
 (and **OpenBao 2.7 or later** for manifest digest pinning without `version`, `binary_name`, or
 `sha256sum`).
+
+OpenBao 2.5 and 2.6 are expected to work based on the plugin protocol, but neither is tested.
+The CI integration job uses the OpenBao version pinned in
+[`justfile`](https://github.com/rknightion/openbao-plugin-secrets-github/blob/main/justfile).
 
 CI verifies the source tree carries no `hashicorp/vault` SDK import, so the plugin only ever
 depends on the OpenBao SDK — a stray Vault SDK import would be a regression toward the pre-fork

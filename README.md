@@ -18,9 +18,10 @@ for supported OpenBao versions and registration options.
 This is an independently maintained fork of
 [`martinbaillie/vault-plugin-secrets-github`](https://github.com/martinbaillie/vault-plugin-secrets-github)
 (Apache-2.0) ported natively to the OpenBao SDK (`github.com/openbao/openbao/sdk/v2`)
-and packaged as a multi-architecture `scratch` OCI image for OpenBao 2.5+. It is
-not validated against HashiCorp Vault; CI enforces that no `hashicorp/vault` SDK
-import remains in the codebase.
+and packaged as a multi-architecture `scratch` OCI image. OpenBao 2.5 and 2.6
+are expected to work based on the plugin protocol, but are not tested. The
+plugin is not validated against HashiCorp Vault; CI enforces that no
+`hashicorp/vault` SDK import remains in the codebase.
 
 ## Why
 
@@ -152,7 +153,7 @@ and sourced from [`docs/`](docs/):
 | Guide | Covers |
 | --- | --- |
 | [Getting started](https://m7kni.io/openbao-plugin-secrets-github/getting-started/) | Enabling the mount, configuring the GitHub App, and minting a first token |
-| [Installation](https://m7kni.io/openbao-plugin-secrets-github/installation/) | OpenBao 2.5 to 2.7+ plugin registration, OCI images, and building from source |
+| [Installation](https://m7kni.io/openbao-plugin-secrets-github/installation/) | OpenBao version compatibility, plugin registration, OCI images, and building from source |
 | [Configuration](https://m7kni.io/openbao-plugin-secrets-github/configuration/) | Engine configuration fields, defaults, and GitHub Enterprise Server setup |
 | [Permission sets](https://m7kni.io/openbao-plugin-secrets-github/permission-sets/) | Pinning installation, repositories, and permissions server-side |
 | [API reference](https://m7kni.io/openbao-plugin-secrets-github/reference/api/) | Every exposed path, request field, and response shape |
