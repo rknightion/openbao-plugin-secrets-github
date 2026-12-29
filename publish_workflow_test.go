@@ -122,6 +122,62 @@ func lookupPublishStep(steps []publishJobStep, name string) (int, publishJobStep
 	return -1, publishJobStep{}, false
 }
 
+func TestPublishWorkflowReleaseVersion(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join(".github", "workflows", "publish.yml"))
+	assert.NilError(t, err)
+	steps := extractPublishJobSteps(string(raw))
+	build, _, ok := lookupPublishStep(steps, "Build binaries")
+	assert.Assert(t, ok, "publish.yml must build the release binaries")
+	checksums, _, ok := lookupPublishStep(steps, "Generate checksums")
+	assert.Assert(t, ok && build < checksums, "publish.yml must generate checksums after building")
+
+	const tag = "v1.2.3-rc.4"
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct {
+		name    string
+		version string
+		commit  string
+		wantErr bool
+	}{
+		{name: "leading v and full commit", version: tag, commit: commit},
+		{name: "missing leading v", version: "1.2.3-rc.4", commit: commit, wantErr: true},
+		{name: "missing commit", version: tag, commit: "unknown", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmp := t.TempDir()
+			dist := filepath.Join(tmp, "dist")
+			assert.NilError(t, os.Mkdir(dist, 0o755))
+			const stub = `#!/usr/bin/env bash
+: <<'STRINGS'
+openbao-plugin-secrets-github
+STRINGS
+[[ "$#" == 1 && "$1" == --version ]] || exit 2
+printf 'openbao-plugin-secrets-github %s (commit %s)\n' "$STUB_VERSION" "$STUB_COMMIT"
+`
+			assert.NilError(t, os.WriteFile(filepath.Join(dist, "openbao-plugin-secrets-github_linux_amd64"), []byte(stub), 0o755))
+			var scripts []string
+			for _, step := range steps[build+1 : checksums] {
+				scripts = append(scripts, step.run)
+			}
+			cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", strings.Join(scripts, "\n"))
+			cmd.Dir = tmp
+			cmd.Env = append(os.Environ(), "RELEASE_TAG="+tag, "BUILD_COMMIT="+commit,
+				"STUB_VERSION="+tc.version, "STUB_COMMIT="+tc.commit)
+			out, err := cmd.CombinedOutput()
+			if tc.wantErr {
+				assert.Assert(t, err != nil, "publish accepted incorrect --version output: %s", out)
+				assert.Assert(t, strings.Contains(string(out), "unexpected --version output"), "verification failed for the wrong reason: %s", out)
+				return
+			}
+			assert.NilError(t, err, "publish rejected correct --version output: %s", out)
+		})
+	}
+}
+
 func TestPublishWorkflowOverwriteGuard(t *testing.T) {
 	t.Parallel()
 
