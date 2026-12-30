@@ -16,8 +16,9 @@ comes from `go.mod`.
 
 - `just check` runs the formatter check, `golangci-lint`, `go vet`, the check that the
   `hashicorp/vault` SDK is not imported, `govulncheck` and the unit tests. Pull request CI runs the
-  `test` job (`docs-check` and `just check`) plus `integration`, `image`, `privacy-sweep` and
-  `zizmor` (`just ci` runs `check` and `image` and needs a Docker daemon).
+  `test` job (`docs-check` and `just check`) plus `integration` and `image` (`zizmor` runs on
+  pushes to `main`, while pull requests run privacy sweep, actionlint, enforcing Zizmor and
+  dependency review in `pr-metadata.yml`; `just ci` runs `check` and `image` and needs a Docker daemon).
 - `just test-integration </dev/null` runs `integration_test.go` (`//go:build integration`) against a
   local OpenBao dev server with a stubbed GitHub API; it needs `bao` on `PATH` and no GitHub
   credentials, and runs in CI's `integration` job. Setting `BASE_URL` points it at a real GitHub
