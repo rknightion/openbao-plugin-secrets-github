@@ -25,7 +25,7 @@ jobs:
       contents: write      # enabling auto-merge writes the merge ref
       pull-requests: write # gh pr merge --auto operates on the PR
       actions: write       # dispatch release-please.yml if merged immediately
-    uses: rknightion/.github/.github/workflows/arm-automerge.yml@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
+    uses: rknightion/.github/.github/workflows/arm-automerge.yml@1540ec6a98b6b366780abea2ff407b6bd034b3bd # v1.70.1
     with:
       dispatch-release-please: true
 
@@ -34,6 +34,6 @@ jobs:
     permissions:
       pull-requests: read # inspect release PR state and labels
       actions: write      # dispatch release-please.yml once auto-merge lands
-    uses: rknightion/.github/.github/workflows/arm-automerge.yml@1b48bd732168330d665a6344efaa370ef6e7aceb # v1.70.0
+    uses: rknightion/.github/.github/workflows/arm-automerge.yml@1540ec6a98b6b366780abea2ff407b6bd034b3bd # v1.70.1
     with:
       dispatch-release-please: true
