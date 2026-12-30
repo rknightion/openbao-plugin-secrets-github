@@ -45,7 +45,8 @@ gh workflow run red-proof.yml --repo rknightion/openbao-plugin-secrets-github -f
 ## Traps
 
 - `just check` is not the whole CI: the `test` job also runs the `docs-check` step, and `ci-success`
-  needs `test`, `integration`, `image`, `privacy-sweep` and `zizmor`. `govulncheck ./...` and the
+  needs `test`, `integration`, `image` and `zizmor` (`zizmor` runs on push to `main`; pull requests
+  run privacy sweep, actionlint, enforcing Zizmor and dependency review in `pr-metadata.yml`). `govulncheck ./...` and the
   `hashicorp/vault` import check run inside `just check` (there is no separate `vuln` job). A red
   `just audit` or `test` job can be a newly published stdlib CVE with no code change: read the
   finding before assigning it.

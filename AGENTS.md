@@ -86,7 +86,9 @@ GitHub API, which stays maintainer-only. `just lint` compiles the build tag unde
 
 `just check` is the local gate that CI's `test` job runs - including `golangci-lint`, the
 `hashicorp/vault` import check and `govulncheck`. CI also runs the `docs-check` step in `test`,
-plus the `integration`, `image`, `privacy-sweep` and `zizmor` jobs, so a local `just check` does not
+plus the `integration` and `image` jobs (`zizmor` runs on pushes to `main` for SARIF uploads, while
+pull requests run privacy sweep, actionlint, enforcing Zizmor and dependency review in
+`pr-metadata.yml`), so a local `just check` does not
 cover every pull-request check.
 
 Run `just` with stdin from `/dev/null`, so a `[confirm]` recipe fails fast instead of blocking a

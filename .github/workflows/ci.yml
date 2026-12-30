@@ -116,24 +116,10 @@ jobs:
             exit 1
           fi
 
-  # The lines a pull request adds carry no identifier, email address, public address or credential
-  # shape. The reusable fails on any event but pull_request, so it runs on pull requests only.
-  # Check run: `privacy-sweep / Privacy sweep`.
-  privacy-sweep:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-    uses: rknightion/.github/.github/workflows/privacy-sweep.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  dependency-review:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      pull-requests: write
-    uses: rknightion/.github/.github/workflows/dependency-review.yml@1a6fe37f1b24cacad3349a65e7731cae6e196542 # v1.72.0
-
-  # zizmor fails a pull request on any finding (enforce); push runs upload SARIF instead.
+  # Pull requests run enforcing Zizmor with annotations inside pr-metadata.yml; keep this
+  # push caller on main so Code Scanning continues receiving Zizmor SARIF uploads.
   zizmor:
+    if: github.event_name == 'push'
     permissions:
       contents: read
       security-events: write
@@ -144,7 +130,7 @@ jobs:
 
   ci-success:
     if: always()
-    needs: [test, integration, image, privacy-sweep, dependency-review, zizmor]
+    needs: [test, integration, image, zizmor]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -158,8 +144,17 @@ jobs:
           IMAGE: ${{ needs.image.result }}
           ZIZMOR: ${{ needs.zizmor.result }}
         run: |
-          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$IMAGE" != "success" || "$ZIZMOR" != "success" ]]; then
-            echo "::error::test: ${TEST}, integration: ${INTEGRATION}, image: ${IMAGE}, zizmor: ${ZIZMOR}; all must pass"
+          if [[ "$TEST" != "success" || "$INTEGRATION" != "success" || "$IMAGE" != "success" ]]; then
+            echo "::error::test: ${TEST}, integration: ${INTEGRATION}, image: ${IMAGE}; all must pass"
+            exit 1
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            if [[ "$ZIZMOR" != "skipped" ]]; then
+              echo "::error::zizmor: ${ZIZMOR}; expected skipped on a pull request"
+              exit 1
+            fi
+          elif [[ "$ZIZMOR" != "success" ]]; then
+            echo "::error::zizmor: ${ZIZMOR}; must pass"
             exit 1
           fi
       # The retired backlog is frozen. Read the PR's file list without checking out its code.
@@ -195,11 +190,9 @@ jobs:
       - name: Check pull request-only results
         if: ${{ always() && github.event_name == 'pull_request' }}
         env:
-          PRIVACY_SWEEP: ${{ needs.privacy-sweep.result }}
-          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           BACKLOG_FREEZE: ${{ steps.backlog-freeze.outcome }}
         run: |
-          if [[ "$PRIVACY_SWEEP" != "success" || "$DEPENDENCY_REVIEW" != "success" || "$BACKLOG_FREEZE" != "success" ]]; then
-            echo "::error::privacy-sweep: ${PRIVACY_SWEEP}, dependency-review: ${DEPENDENCY_REVIEW}, backlog-freeze: ${BACKLOG_FREEZE}; all must pass on a pull request"
+          if [[ "$BACKLOG_FREEZE" != "success" ]]; then
+            echo "::error::backlog-freeze: ${BACKLOG_FREEZE}; must pass on a pull request"
             exit 1
           fi
