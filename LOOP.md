@@ -6,6 +6,7 @@ ci-budget: 10m
 grafana-stack: none
 tracker: github
 landing: pr
+guarded-paths: github/backend.go, github/client.go, github/config.go, github/path.go, github/path_config.go, github/path_permission_set.go, github/path_token.go, github/path_token_permission_set.go, github/revocation.go, Containerfile, .github/privacy/**, .github/workflows/arm-automerge.yml, .github/workflows/auto-rc.yml, .github/workflows/broker-connectivity-probe.yml, .github/workflows/ghcr-cleanup.yml, .github/workflows/publish.yml, .github/workflows/release-please.yml, LOOP.md
 
 The tracker working model is `~/repos/agent-docs/docs/github-tracker.md` (maintainers only).
 
